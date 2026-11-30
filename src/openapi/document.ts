@@ -493,6 +493,13 @@ export function buildOpenApiDocument() {
             notification_preferences: { $ref: '#/components/schemas/NotificationPreferences' },
             payment_methods: { $ref: '#/components/schemas/PublicPaymentMethods' },
             theme_config: { $ref: '#/components/schemas/ThemeConfig' },
+            customer_whatsapp: {
+              type: 'string',
+              nullable: true,
+              example: '919876543210',
+              description:
+                'Digits-only customer chat number from shop policies. Null hides the store website WhatsApp button.',
+            },
           },
         },
         PublicStoreData: {
@@ -798,11 +805,11 @@ export function buildOpenApiDocument() {
             checkout_id: { $ref: '#/components/schemas/EntityId' },
             key_id: { type: 'string', description: 'Platform Razorpay key for WebView checkout' },
             order_id: { type: 'string', example: 'order_...' },
-            amount: { type: 'integer', description: 'Amount in minor units (paise/cents)', example: 9900 },
+            amount: { type: 'integer', description: 'Amount in minor units (paise/cents)', example: 99900 },
             currency: { type: 'string', enum: ['INR', 'USD'], example: 'INR' },
             plan: { type: 'string', enum: ['business'], example: 'business' },
             store_name: { type: 'string', example: 'My Shop' },
-            is_trial: { type: 'boolean', example: true },
+            is_trial: { type: 'boolean', example: false },
             regular_amount: { type: 'number', example: 999, description: 'Full monthly price in major units' },
           },
         },
@@ -811,12 +818,12 @@ export function buildOpenApiDocument() {
           properties: {
             trial_eligible: { type: 'boolean', example: true },
             currency: { type: 'string', enum: ['INR', 'USD'], example: 'INR' },
-            charge_amount: { type: 'number', example: 99 },
-            charge_minor_units: { type: 'integer', example: 9900 },
+            charge_amount: { type: 'number', example: 999 },
+            charge_minor_units: { type: 'integer', example: 99900 },
             regular_amount: { type: 'number', example: 999 },
             regular_minor_units: { type: 'integer', example: 99900 },
             is_trial: { type: 'boolean', example: true },
-            price_label: { type: 'string', example: '₹99 / 1st month' },
+            price_label: { type: 'string', example: '14 days free' },
             compare_at_label: { type: 'string', example: '₹999 / month' },
           },
         },
@@ -1923,7 +1930,7 @@ export function buildOpenApiDocument() {
           tags: ['Subscriptions'],
           summary: 'Get Business plan pricing for current store',
           description:
-            'Returns trial eligibility and display labels. First paid checkout per store uses trial pricing (India ₹99 / global $1). Renewals use ₹999 / $20.',
+            'Returns trial eligibility and display labels. A store that has never paid and never started a trial can start 14 days of Business at no charge. The paid price is always ₹999 / month in India and $20 / month elsewhere.',
           security: [{ bearerAuth: [] }],
           responses: {
             '200': {
@@ -1944,12 +1951,46 @@ export function buildOpenApiDocument() {
           },
         },
       },
+      '/api/subscriptions/trial': {
+        post: {
+          tags: ['Subscriptions'],
+          summary: 'Start the 14-day free Business trial',
+          description:
+            'Sets the store to Business for 14 days with no charge. One trial per store. A store that already paid, or already used the trial, is not extended. iPhone uses the Apple introductory offer instead of this route.',
+          security: [{ bearerAuth: [] }],
+          responses: {
+            '200': {
+              description: 'Trial started, or already used',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      success: { type: 'boolean', example: true },
+                      message: { type: 'string', example: 'Free trial started' },
+                      data: {
+                        type: 'object',
+                        properties: {
+                          started: { type: 'boolean', example: true },
+                          subscription_plan: { type: 'string', enum: ['business'] },
+                          subscription_expires_at: { type: 'string', format: 'date', nullable: true },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '409': { description: 'Store already has a paid subscription' },
+          },
+        },
+      },
       '/api/subscriptions/checkout': {
         post: {
           tags: ['Subscriptions'],
           summary: 'Create Business plan checkout session',
           description:
-            'Creates a Razorpay order using platform keys. Trial-eligible stores (no prior paid checkout): India ₹99 (9900 paise), global $1 (100 cents). Otherwise ₹999 / $20. Returns data for mobile WebView checkout.',
+            'Creates a Razorpay order using platform keys at the full monthly price: India ₹999 (99900 paise) or $20 (2000 cents). Returns data for mobile WebView checkout. The free trial is POST /api/subscriptions/trial and does not create a charge.',
           security: [{ bearerAuth: [] }],
           responses: {
             '200': {

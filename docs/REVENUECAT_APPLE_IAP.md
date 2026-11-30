@@ -8,7 +8,7 @@
 1. Apps → AiShopy → Monetization → Subscriptions
 2. Create a subscription group (e.g. `aishopy_business`)
 3. Add auto-renewable subscription `aishopy_business_monthly` (1 month)
-4. Set App Store price tiers close to ₹999 / $20; add introductory offer for first month (~₹99 / $1) if desired
+4. Set App Store price tiers close to ₹999 / $20. Set the introductory offer to a 14-day free trial, then the monthly price. Remove any paid first-month intro (₹99 / $1).
 5. Submit subscription with the next app version for review
 
 ## 2. RevenueCat

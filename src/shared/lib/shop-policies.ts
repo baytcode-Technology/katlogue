@@ -16,6 +16,7 @@ export type ShopPolicies = {
   current_offer_note: string | null
   pickup_note: string | null
   courier_tracking: boolean
+  customer_whatsapp: string | null
 }
 
 export const EMPTY_SHOP_POLICIES: ShopPolicies = {
@@ -36,6 +37,7 @@ export const EMPTY_SHOP_POLICIES: ShopPolicies = {
   current_offer_note: null,
   pickup_note: null,
   courier_tracking: false,
+  customer_whatsapp: null,
 }
 
 function asNumber(value: unknown): number | null {
@@ -50,6 +52,13 @@ function asString(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
   return trimmed ? trimmed : null
+}
+
+/** Digits with country code, or null when blank or not 8–15 digits. */
+function asCustomerWhatsapp(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const digits = String(value).replace(/\D/g, '')
+  return /^\d{8,15}$/.test(digits) ? digits : null
 }
 
 export function parseShopPolicies(raw: unknown): ShopPolicies {
@@ -85,6 +94,7 @@ export function parseShopPolicies(raw: unknown): ShopPolicies {
     current_offer_note: asString(record.current_offer_note),
     pickup_note: asString(record.pickup_note),
     courier_tracking: record.courier_tracking === true,
+    customer_whatsapp: asCustomerWhatsapp(record.customer_whatsapp),
   }
 }
 

@@ -6,7 +6,7 @@ export async function getSubscriptionPricing(ownerId: string, storeId: number) {
   const store = await storeStaffRepository.resolveOwnedStore(ownerId, storeId)
 
   const hasPaidBefore = await checkoutRepository.hasPaidCheckoutForStore(store.id)
-  const trialEligible = !hasPaidBefore
+  const trialEligible = !hasPaidBefore && !store.subscription_trial_used_at
 
   return getBusinessPricingQuote(store, trialEligible)
 }

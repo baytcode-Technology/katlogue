@@ -3,6 +3,7 @@ import { parseStoredPaymentConfig, toPublicPaymentMethods } from '../../payments
 import type { Store, ThemeConfig } from '../../stores/types/store.types.js'
 import { parseStoredNotificationPreferences } from '../../notifications/lib/notification-preferences.js'
 import type { StoredNotificationPreferences } from '../../notifications/types/notification.types.js'
+import { parseShopPolicies } from '../../../shared/lib/shop-policies.js'
 
 /** Store fields safe to expose on the public storefront (no secrets). */
 export type PublicStore = Omit<Store, 'wa_access_token' | 'payment_config'> & {
@@ -25,6 +26,7 @@ export type PublicStoreResponse = {
   notification_preferences: StoredNotificationPreferences
   payment_methods: PublicPaymentMethods
   theme_config: ThemeConfig | null
+  customer_whatsapp: string | null
 }
 
 export function toPublicStore(store: Store): PublicStore {
@@ -52,5 +54,6 @@ export function toPublicStoreResponse(store: PublicStore): PublicStoreResponse {
     notification_preferences: parseStoredNotificationPreferences(store.notification_preferences),
     payment_methods: store.payment_methods,
     theme_config: store.theme_config ?? null,
+    customer_whatsapp: parseShopPolicies(store.shop_policies).customer_whatsapp,
   }
 }

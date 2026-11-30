@@ -428,6 +428,28 @@ export async function incrementOrderCount(storeId: number): Promise<void> {
   }
 }
 
+export async function startBusinessTrial(storeId: number, expiresAt: string): Promise<Store | null> {
+  const now = new Date().toISOString()
+  const { data, error } = await supabaseAdmin
+    .from('stores')
+    .update({
+      subscription_plan: 'business',
+      subscription_expires_at: expiresAt,
+      subscription_trial_used_at: now,
+      updated_at: now,
+    })
+    .eq('id', storeId)
+    .is('subscription_trial_used_at', null)
+    .select('*')
+    .maybeSingle()
+
+  if (error) {
+    throw new AppError(400, error.message, 'SUBSCRIPTION_TRIAL_FAILED')
+  }
+
+  return (data as Store) ?? null
+}
+
 export async function activateBusinessSubscription(
   storeId: number,
   expiresAt: string

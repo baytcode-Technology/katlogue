@@ -110,6 +110,16 @@ const optionalCount = z
   .optional()
   .nullable()
 
+const optionalCustomerWhatsapp = z
+  .union([z.string().trim().max(32), z.literal(''), z.null()])
+  .optional()
+  .transform((value) => {
+    if (value === undefined) return undefined
+    if (value == null || value === '') return null
+    const digits = value.replace(/\D/g, '')
+    return /^\d{8,15}$/.test(digits) ? digits : null
+  })
+
 export const shopPoliciesSchema = z.object({
   has_physical_store: z.boolean().optional(),
   address: optionalNote,
@@ -128,6 +138,7 @@ export const shopPoliciesSchema = z.object({
   current_offer_note: optionalNote,
   pickup_note: optionalNote,
   courier_tracking: z.boolean().optional(),
+  customer_whatsapp: optionalCustomerWhatsapp,
 })
 
 const optionalUrl = z

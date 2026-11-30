@@ -8,10 +8,7 @@ import { randomBytes } from 'crypto'
 export async function createSubscriptionCheckout(ownerId: string, storeId: number) {
   const store = await storeStaffRepository.resolveOwnedStore(ownerId, storeId)
 
-  const hasPaidBefore = await checkoutRepository.hasPaidCheckoutForStore(store.id)
-  const trialEligible = !hasPaidBefore
-  const pricing = getBusinessCheckoutAmount(store, { trialEligible })
-  const regular = getBusinessCheckoutAmount(store, { trialEligible: false })
+  const pricing = getBusinessCheckoutAmount(store)
   const receipt = `sub_${randomBytes(8).toString('hex')}`
 
   const razorpayOrder = await createPlatformOrder({
@@ -43,8 +40,8 @@ export async function createSubscriptionCheckout(ownerId: string, storeId: numbe
     currency: razorpayOrder.currency,
     plan: 'business' as const,
     store_name: store.name,
-    is_trial: pricing.isTrial,
-    regular_amount: regular.amount,
+    is_trial: false,
+    regular_amount: pricing.amount,
   }
 }
 

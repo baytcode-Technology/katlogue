@@ -51,6 +51,7 @@ export type Store = {
   public_link_host?: 'custom' | 'subdomain' | null
   subscription_plan: 'starter' | 'business' | 'enterprise'
   subscription_expires_at: string | null
+  subscription_trial_used_at?: string | null
   product_count: number
   order_count: number
   created_at: string

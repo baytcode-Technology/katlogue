@@ -6,13 +6,10 @@ export type SubscriptionPlan = Store['subscription_plan']
 export const FREE_PRODUCT_LIMIT = 20
 export const FREE_ORDER_LIMIT = 50
 
-export const BUSINESS_TRIAL_AMOUNT_INR = 99
-export const BUSINESS_TRIAL_MINOR_INR = 9900
+export const BUSINESS_TRIAL_DAYS = 14
 export const BUSINESS_REGULAR_AMOUNT_INR = 999
 export const BUSINESS_REGULAR_MINOR_INR = 99900
 
-export const BUSINESS_TRIAL_AMOUNT_USD = 1
-export const BUSINESS_TRIAL_MINOR_USD = 100
 export const BUSINESS_REGULAR_AMOUNT_USD = 20
 export const BUSINESS_REGULAR_MINOR_USD = 2000
 
@@ -65,6 +62,13 @@ function addMonthsToSubscriptionDate(dateStr: string, months: number): string {
   return formatSubscriptionDateOnly(next)
 }
 
+function addDaysToSubscriptionDate(dateStr: string, days: number): string {
+  const [year, month, day] = dateStr.split('-').map(Number)
+  const next = new Date(Date.UTC(year, month - 1, day))
+  next.setUTCDate(next.getUTCDate() + days)
+  return formatSubscriptionDateOnly(next)
+}
+
 export function isIndiaStore(store: Pick<Store, 'country'>): boolean {
   return store.country === 'India'
 }
@@ -86,20 +90,9 @@ export function hasPremiumAccess(
 }
 
 export function getBusinessCheckoutAmount(
-  store: Pick<Store, 'country'>,
-  options?: { trialEligible?: boolean }
+  store: Pick<Store, 'country'>
 ): BusinessCheckoutAmount {
-  const trialEligible = options?.trialEligible ?? false
-
   if (isIndiaStore(store)) {
-    if (trialEligible) {
-      return {
-        amount: BUSINESS_TRIAL_AMOUNT_INR,
-        currency: 'INR',
-        minorUnits: BUSINESS_TRIAL_MINOR_INR,
-        isTrial: true,
-      }
-    }
     return {
       amount: BUSINESS_REGULAR_AMOUNT_INR,
       currency: 'INR',
@@ -108,14 +101,6 @@ export function getBusinessCheckoutAmount(
     }
   }
 
-  if (trialEligible) {
-    return {
-      amount: BUSINESS_TRIAL_AMOUNT_USD,
-      currency: 'USD',
-      minorUnits: BUSINESS_TRIAL_MINOR_USD,
-      isTrial: true,
-    }
-  }
   return {
     amount: BUSINESS_REGULAR_AMOUNT_USD,
     currency: 'USD',
@@ -128,34 +113,27 @@ export function getBusinessPricingQuote(
   store: Pick<Store, 'country'>,
   trialEligible: boolean
 ): BusinessPricingQuote {
-  const charge = getBusinessCheckoutAmount(store, { trialEligible })
-  const regular = getBusinessCheckoutAmount(store, { trialEligible: false })
-
-  if (isIndiaStore(store)) {
-    return {
-      trial_eligible: trialEligible,
-      currency: 'INR',
-      charge_amount: charge.amount,
-      charge_minor_units: charge.minorUnits,
-      regular_amount: regular.amount,
-      regular_minor_units: regular.minorUnits,
-      is_trial: charge.isTrial,
-      price_label: charge.isTrial ? '₹99 / 1st month' : `₹${BUSINESS_REGULAR_AMOUNT_INR} / month`,
-      compare_at_label: `₹${BUSINESS_REGULAR_AMOUNT_INR} / month`,
-    }
-  }
+  const regular = getBusinessCheckoutAmount(store)
+  const monthlyLabel = isIndiaStore(store)
+    ? `₹${BUSINESS_REGULAR_AMOUNT_INR} / month`
+    : `$${BUSINESS_REGULAR_AMOUNT_USD} / month`
 
   return {
     trial_eligible: trialEligible,
-    currency: 'USD',
-    charge_amount: charge.amount,
-    charge_minor_units: charge.minorUnits,
+    currency: regular.currency,
+    charge_amount: regular.amount,
+    charge_minor_units: regular.minorUnits,
     regular_amount: regular.amount,
     regular_minor_units: regular.minorUnits,
-    is_trial: charge.isTrial,
-    price_label: charge.isTrial ? '$1 / 1st month' : '$20 / month',
-    compare_at_label: '$20 / month',
+    is_trial: trialEligible,
+    price_label: trialEligible ? '14 days free' : monthlyLabel,
+    compare_at_label: monthlyLabel,
   }
+}
+
+export function computeTrialExpiry(from: Date = new Date()): string {
+  const today = formatSubscriptionDateOnly(from)
+  return addDaysToSubscriptionDate(today, BUSINESS_TRIAL_DAYS)
 }
 
 export function computeBusinessExpiry(currentExpiresAt: string | null): string {

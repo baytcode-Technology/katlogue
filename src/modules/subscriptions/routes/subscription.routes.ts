@@ -4,6 +4,7 @@ import { requireAuth } from '../../../shared/middleware/auth.middleware.js'
 import { validateBody, validateQuery } from '../../../shared/middleware/validate.middleware.js'
 import { requiredStoreQuerySchema } from '../../stores/validations/store.validation.js'
 import { createSubscriptionCheckout } from '../controllers/create-checkout.controller.js'
+import { startSubscriptionTrial } from '../controllers/start-trial.controller.js'
 import { getSubscriptionPricing } from '../controllers/get-pricing.controller.js'
 import { verifySubscriptionPayment } from '../controllers/verify-payment.controller.js'
 import { getSubscriptionCheckoutStatus } from '../controllers/get-checkout-status.controller.js'
@@ -26,6 +27,12 @@ subscriptionRoutes.post(
   requireAuth,
   validateQuery(requiredStoreQuerySchema),
   createSubscriptionCheckout
+)
+subscriptionRoutes.post(
+  '/trial',
+  requireAuth,
+  validateQuery(requiredStoreQuerySchema),
+  startSubscriptionTrial
 )
 subscriptionRoutes.post(
   '/verify',

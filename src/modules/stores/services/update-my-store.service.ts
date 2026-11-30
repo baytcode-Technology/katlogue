@@ -12,9 +12,12 @@ export async function updateMyStore(
   await storeRepository.assertStoreOwner(store.id, ownerId)
   const patch: UpdateStoreInput = { ...input }
   if (input.shop_policies) {
+    const overlay = Object.fromEntries(
+      Object.entries(input.shop_policies).filter(([, value]) => value !== undefined),
+    )
     patch.shop_policies = parseShopPolicies({
       ...parseShopPolicies(store.shop_policies),
-      ...input.shop_policies,
+      ...overlay,
     })
   }
   return storeRepository.updateStore(store.id, patch)

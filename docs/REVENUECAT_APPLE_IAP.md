@@ -37,4 +37,4 @@ Apply migration `054_revenuecat_webhook_events.sql` on Supabase.
 4. Use Restore purchases if needed
 
 ## App Review notes (paste when resubmitting)
-iOS subscriptions use Apple In-App Purchase via RevenueCat for the Business plan. Razorpay checkout is Android/web only. The Enterprise “Let’s Talk” external contact CTA has been removed.
+iOS subscriptions use Apple In-App Purchase via RevenueCat for the Business plan. New stores get a 14-day free introductory trial, then the monthly price (about ₹999 in India, $20 elsewhere). Razorpay checkout is Android and web only. The Enterprise “Let’s Talk” external contact CTA has been removed.

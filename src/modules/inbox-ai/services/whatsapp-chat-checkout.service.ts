@@ -30,6 +30,8 @@ import {
   lastCheckoutProduct,
   buyQuantity,
   checkoutChoice,
+  checkoutTurnKind,
+  isBuyPhrase,
   matchCheckoutVariant,
   missingAddressFields,
   nextAddressDraft,
@@ -46,7 +48,7 @@ import {
   clearWhatsAppPendingCheckout,
   saveWhatsAppPendingCheckout,
 } from '../repositories/conversation-ai.repository.js'
-import { filterSessionHistory } from './conversation-history.service.js'
+import { filterSessionHistory, orderConfirmedAfter } from './conversation-history.service.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 import { readPaymentScreenshot } from './read-payment-screenshot.service.js'
 import {
@@ -54,9 +56,16 @@ import {
   sendAutoReplyWhatsAppText,
 } from './send-auto-reply-whatsapp.service.js'
 
-const ADDRESS_PROMPT = `Extract a delivery address from the customer message.
-Reply with JSON keys name, address, city, district, state, postcode.
+function checkoutTurnPrompt(waitingFor: string): string {
+  return `The shop is finishing a WhatsApp order and asked the customer for ${waitingFor}.
+Reply with JSON keys kind, name, address, city, district, state, postcode.
+kind is "checkout" when the message gives delivery details, answers the field the shop asked for, or answers the payment choice (yes, ok, pay here, website, UPI).
+kind is "other" for anything else, in any language: asking about a product or whether an item is available, naming a new item, asking about an order already placed, saying they already ordered or booked, a greeting, or a complaint.
 Use an empty string when a field is missing. Do not invent a PIN, city, district, or state.`
+}
+
+const ADDRESS_PROMPT = checkoutTurnPrompt('delivery details')
+const CHOICE_PROMPT = checkoutTurnPrompt('a payment choice: website link or pay here on WhatsApp')
 
 const UNAVAILABLE_CODES = new Set([
   'INSUFFICIENT_STOCK',
@@ -414,10 +423,14 @@ async function continueAddress(input: {
   const phone = input.conversation.customer_wa_number
   const previous = input.checkout.address
   const previousMissing = previous ? missingAddressFields(previous) : []
+  // A one-word reply could be a product name, so only a bare PIN skips the model's check.
   const skipLlm =
     Boolean(parseCommaAddress(input.text)) ||
     isAddressAlreadySaid(input.text) ||
-    Boolean(previous && fillSingleMissingField(previous, input.text, previousMissing))
+    (previousMissing.length === 1 &&
+      previousMissing[0] === 'PIN' &&
+      /^\d{6}$/.test(input.text.replace(/\s+/g, '')) &&
+      Boolean(previous && fillSingleMissingField(previous, input.text, previousMissing)))
 
   let llmRaw: Record<string, unknown> | undefined
   if (!skipLlm) {
@@ -425,6 +438,10 @@ async function continueAddress(input: {
       llmRaw = (await completeJson<Record<string, unknown>>(ADDRESS_PROMPT, input.text)) ?? undefined
     } catch (err) {
       console.error('[inbox-ai] checkout address parse failed', err)
+    }
+    if (checkoutTurnKind(llmRaw) === 'other') {
+      await clear(input.store.id, input.conversation.id)
+      return false
     }
   }
   const result = nextAddressDraft({
@@ -500,6 +517,11 @@ export async function handleWhatsAppCheckoutText(input: {
 
   if (!checkout) return false
 
+  if (checkout.status !== 'creating' && orderConfirmedAfter(recentMessages, checkout.created_at)) {
+    await clear(input.store.id, input.conversation.id)
+    return false
+  }
+
   if (checkout.status === 'creating') {
     await reply({
       storeId: input.store.id,
@@ -549,6 +571,18 @@ export async function handleWhatsAppCheckoutText(input: {
     if (isProductQuestion(input.text, recentMessages)) {
       await clear(input.store.id, input.conversation.id)
       return false
+    }
+    if (!isBuyPhrase(input.text)) {
+      let raw: Record<string, unknown> | null = null
+      try {
+        raw = await completeJson<Record<string, unknown>>(CHOICE_PROMPT, input.text)
+      } catch (err) {
+        console.error('[inbox-ai] checkout choice classify failed', err)
+      }
+      if (checkoutTurnKind(raw) === 'other') {
+        await clear(input.store.id, input.conversation.id)
+        return false
+      }
     }
     await reply({
       storeId: input.store.id,

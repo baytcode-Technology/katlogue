@@ -203,8 +203,18 @@ export function fillSingleMissingField(
   return { ...draft, [key]: value }
 }
 
+/** "I already sent the address", not "I already ordered". */
 export function isAddressAlreadySaid(text: string): boolean {
-  return /\b(already|i already|njaan ezhuthi|ezhuthiyath|same details|athu thanne)\b/i.test(text.trim())
+  return /\b(already\s+(?:wrote|write|written|sent|send|gave|given|typed)|ezhuthi\w*|same details|athu thanne)\b/i.test(
+    text.trim()
+  )
+}
+
+/** Model verdict on a checkout turn. Only an explicit "other" leaves checkout. */
+export function checkoutTurnKind(raw: unknown): 'checkout' | 'other' {
+  if (!raw || typeof raw !== 'object') return 'checkout'
+  const kind = (raw as Record<string, unknown>).kind
+  return typeof kind === 'string' && kind.trim().toLowerCase() === 'other' ? 'other' : 'checkout'
 }
 
 export function isCheckoutExpired(checkout: PendingCheckout, nowMs: number = Date.now()): boolean {

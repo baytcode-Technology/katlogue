@@ -3,12 +3,14 @@
  * Run: npx tsx src/modules/inbox-ai/fixtures/whatsapp-chat-checkout.fixture.ts
  */
 import assert from 'node:assert/strict'
-import { SESSION_MAX_AGE_MS } from '../services/conversation-history.service.js'
+import { SESSION_MAX_AGE_MS, orderConfirmedAfter } from '../services/conversation-history.service.js'
 import {
   addressFromCheckoutParse,
   buyQuantity,
   checkoutProductFromUrl,
+  checkoutTurnKind,
   emptyAddressDraft,
+  isAddressAlreadySaid,
   isBuyPhrase,
   isQuantityReply,
   lastCheckoutProduct,
@@ -273,6 +275,34 @@ test('i already write that keeps a saved draft', () => {
     assert.ok(incomplete.missing.includes('district'))
     assert.equal(incomplete.draft.name, 'nuaim')
   }
+})
+
+test('an order confirmed after the checkout started closes it', () => {
+  const started = '2026-12-03T07:46:00.000Z'
+  const confirm = {
+    role: 'store' as const,
+    text: "Got it — order DEC26-5 for Tyzlo Men Regular Fit (S / Maroon) is in. We'll update you once it ships.",
+  }
+  assert.equal(orderConfirmedAfter([{ ...confirm, at: '2026-12-03T07:47:00.000Z' }], started), true)
+  assert.equal(orderConfirmedAfter([{ ...confirm, at: '2026-12-03T07:40:00.000Z' }], started), false)
+  assert.equal(
+    orderConfirmedAfter([{ role: 'store', text: 'Yes sir, ithu nokku.', at: '2026-12-03T07:50:00.000Z' }], started),
+    false
+  )
+})
+
+test('already booked is not "address already sent"', () => {
+  assert.equal(isAddressAlreadySaid('Njan already book cheythu ith enthina'), false)
+  assert.equal(isAddressAlreadySaid('i already ordered'), false)
+  assert.equal(isAddressAlreadySaid('i already write that'), true)
+  assert.equal(isAddressAlreadySaid('njan ezhuthiyallo'), true)
+})
+
+test('only an explicit model "other" leaves checkout', () => {
+  assert.equal(checkoutTurnKind({ kind: 'other', name: '' }), 'other')
+  assert.equal(checkoutTurnKind({ kind: 'checkout', district: 'alappuzha' }), 'checkout')
+  assert.equal(checkoutTurnKind({ district: 'alappuzha' }), 'checkout')
+  assert.equal(checkoutTurnKind(null), 'checkout')
 })
 
 if (failed > 0) {

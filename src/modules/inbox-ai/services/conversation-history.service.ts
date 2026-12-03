@@ -199,20 +199,33 @@ export function extractOpenOffer(lines: ConversationHistoryLine[]): OpenOffer | 
 
 export type SessionTopic = 'order' | 'product' | 'missing' | null
 
+function isOrderLine(text: string): boolean {
+  return (
+    /\bOrder number\s*:/i.test(text) ||
+    /\border status\b/i.test(text) ||
+    /\border\s+[A-Z]{3}\d{2}-\d+\b/i.test(text) ||
+    /\b[A-Z]{3}\d{2}-\d+\b/.test(text)
+  )
+}
+
+/** A store line naming an order was sent after this time, so that sale is closed. */
+export function orderConfirmedAfter(lines: ConversationHistoryLine[], sinceIso: string): boolean {
+  const since = Date.parse(sinceIso)
+  if (Number.isNaN(since)) return false
+  return lines.some((line) => {
+    if (line.role !== 'store' || !line.at || !isOrderLine(line.text)) return false
+    const at = Date.parse(line.at)
+    return !Number.isNaN(at) && at > since
+  })
+}
+
 /** What the shop last talked about in this visit, so "ok" does not start a new sale. */
 export function detectSessionTopic(lines: ConversationHistoryLine[]): SessionTopic {
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i]
     if (line.role !== 'store') continue
     const text = line.text
-    if (
-      /\bOrder number\s*:/i.test(text) ||
-      /\border status\b/i.test(text) ||
-      /\border\s+[A-Z]{3}\d{2}-\d+\b/i.test(text) ||
-      /\b[A-Z]{3}\d{2}-\d+\b/.test(text)
-    ) {
-      return 'order'
-    }
+    if (isOrderLine(text)) return 'order'
     if (/https?:\/\/\S*\/product\//i.test(text)) return 'product'
     if (/\b(illa|don't keep|do not (?:keep|sell)|not available)\b/i.test(text)) return 'missing'
   }

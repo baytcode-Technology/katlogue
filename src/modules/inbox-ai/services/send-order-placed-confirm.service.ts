@@ -3,6 +3,7 @@ import type { Order, OrderItem } from '../../orders/types/order.types.js'
 import type { Store } from '../../stores/types/store.types.js'
 import * as instagramChatRepository from '../../instagram/repositories/instagram-chat.repository.js'
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
+import { clearWhatsAppPendingCheckout } from '../repositories/conversation-ai.repository.js'
 import { parseOrderItemSnapshot } from './build-order-reply.service.js'
 import { sendAutoReplyInstagramText } from './send-auto-reply-instagram.service.js'
 import { sendAutoReplyWhatsAppText } from './send-auto-reply-whatsapp.service.js'
@@ -21,12 +22,17 @@ export async function sendOrderPlacedChatConfirm(input: {
   items: OrderItem[]
   conversationId: number
 }): Promise<void> {
-  if (!hasPremiumAccess(input.store) || !input.store.ai_auto_reply_enabled) return
-
   const wa = await whatsappChatRepository.findConversationById({
     storeId: input.store.id,
     conversationId: input.conversationId,
   })
+  // A placed order ends any half-done chat checkout, even when the confirm message is not sent.
+  if (wa) {
+    await clearWhatsAppPendingCheckout({ storeId: input.store.id, conversationId: wa.id })
+  }
+
+  if (!hasPremiumAccess(input.store) || !input.store.ai_auto_reply_enabled) return
+
   const ig = wa
     ? null
     : await instagramChatRepository.findConversationById({

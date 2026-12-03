@@ -275,13 +275,15 @@ export async function findStoreByWhatsAppWebhookTarget(input: {
       .from('stores')
       .select('*')
       .eq('whatsapp_number', displayPhoneNumber)
-      .maybeSingle()
+      .order('updated_at', { ascending: false })
+      .limit(2)
 
     if (error) {
       throw new AppError(400, error.message, 'STORE_LOOKUP_FAILED')
     }
 
-    if (data) return data as Store
+    // Contact numbers may be shared across shops. Use this fallback only when one store matches.
+    if (data?.length === 1) return data[0] as Store
   }
 
   return null

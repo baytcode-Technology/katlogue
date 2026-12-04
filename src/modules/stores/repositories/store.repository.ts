@@ -34,9 +34,6 @@ function mapUniqueViolation(error: { code?: string; message?: string }): never {
   if (message.includes('custom_domain')) {
     throw new AppError(409, 'This domain is already connected to another store', 'DOMAIN_EXISTS')
   }
-  if (message.includes('whatsapp_number')) {
-    throw new AppError(409, 'This WhatsApp number is already registered', 'WHATSAPP_EXISTS')
-  }
   throw new AppError(409, 'Store already exists', 'CONFLICT')
 }
 

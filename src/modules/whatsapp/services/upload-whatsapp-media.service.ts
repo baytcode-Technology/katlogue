@@ -2,6 +2,7 @@ import axios from 'axios'
 import FormData from 'form-data'
 import { AppError } from '../../../shared/errors/app.error.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
+import { transcodeImageForWhatsApp } from './transcode-image.service.js'
 import { transcodeVoiceNoteToOgg } from './transcode-voice-note.service.js'
 import { transcodeVideoToMp4 } from './transcode-video.service.js'
 import {
@@ -35,7 +36,6 @@ function normalizeMime(mime: string, kind: WhatsAppMediaKind): string {
   const lower = mime.toLowerCase()
   if (kind === 'image') {
     if (lower.includes('png')) return 'image/png'
-    if (lower.includes('webp')) return 'image/webp'
     return 'image/jpeg'
   }
   if (kind === 'video') {
@@ -65,6 +65,16 @@ export async function uploadWhatsAppMediaBuffer(input: {
     const transcoded = await transcodeVoiceNoteToOgg({
       buffer: input.buffer,
       mimeType: input.mimeType,
+    })
+    buffer = transcoded.buffer
+    filename = transcoded.filename
+    mimeType = transcoded.mimeType
+  }
+
+  if (input.kind === 'image') {
+    const transcoded = await transcodeImageForWhatsApp({
+      buffer: input.buffer,
+      filename: input.filename,
     })
     buffer = transcoded.buffer
     filename = transcoded.filename

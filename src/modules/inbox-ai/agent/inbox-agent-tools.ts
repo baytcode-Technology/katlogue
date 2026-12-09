@@ -13,7 +13,10 @@ import {
   isQuantityNumber,
   sizeTokens,
 } from '../pending-checkout.js'
-import type { InboxAiChannel } from '../services/conversation-history.service.js'
+import type {
+  InboxAiChannel,
+  ShownProduct,
+} from '../services/conversation-history.service.js'
 import {
   filterMatchesByScore,
   findBySku,
@@ -39,7 +42,23 @@ import {
 } from '../services/parse-customer-intent.service.js'
 import type { LlmToolDefinition } from '../../../shared/llm/types.js'
 
+export const PRODUCT_TURNS = [
+  'same_product',
+  'other_variant',
+  'different_product',
+  'browse_more',
+  'new_search',
+] as const
+
+/** What the customer means about products, decided by the model from meaning (any language). */
+export type ProductTurn = (typeof PRODUCT_TURNS)[number]
+
+export function parseProductTurn(value: string): ProductTurn {
+  return (PRODUCT_TURNS as readonly string[]).includes(value) ? (value as ProductTurn) : 'new_search'
+}
+
 export type AgentTurnState = {
+  turn: ProductTurn | null
   shown: CatalogMatch | null
   also: CatalogMatch[]
   found: CatalogMatch[]
@@ -60,11 +79,21 @@ export const INBOX_AGENT_TOOLS: LlmToolDefinition[] = [
   {
     name: 'search_products',
     description:
-      'Search THIS shop catalog. Pass identifying words (style, fabric, brand, model, type). Keep "check shirt". Never put colour, color, other, or vere in the query. Do not search again for discount, quantity, book, or other colour/size of the last card.',
+      'Search THIS shop catalog. Decide "turn" from what the customer means in any language, using the chat and the already-shown list. Code uses turn to stay on the last card, pick an unseen variant, or leave out products already shown.',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Product words to search, e.g. check shirt' },
+        turn: {
+          type: 'string',
+          enum: [...PRODUCT_TURNS],
+          description:
+            'same_product = about the last shown product (price, details, size, stock, book, "this one"). other_variant = another colour/size/option of the last shown product. different_product = a different item (same or new type) than what was already shown, e.g. "any other shirt". browse_more = show more / other products in general. new_search = a fresh product ask with no link to the last card.',
+        },
+        query: {
+          type: 'string',
+          description:
+            'Only the product identity words (type, style, fabric, brand, model), e.g. "check shirt" or "shirt". Never words meaning other/another/more/colour.',
+        },
         color: { type: 'string', description: 'Colour if they named one, else omit' },
         size: { type: 'string', description: 'Size if they named one, else omit' },
         optionValue: {
@@ -73,7 +102,7 @@ export const INBOX_AGENT_TOOLS: LlmToolDefinition[] = [
         },
         category: { type: 'string', description: 'Shop department only if they named one' },
       },
-      required: ['query'],
+      required: ['turn', 'query'],
     },
   },
   {
@@ -85,19 +114,6 @@ export const INBOX_AGENT_TOOLS: LlmToolDefinition[] = [
         sku: { type: 'string', description: 'SKU exactly as typed' },
       },
       required: ['sku'],
-    },
-  },
-  {
-    name: 'show_product',
-    description:
-      'Send this product card (photo, price, link). Call only with a productId returned by search_products or get_product_by_sku in this turn.',
-    parameters: {
-      type: 'object',
-      properties: {
-        productId: { type: 'integer', description: 'productId from a tool result' },
-        variantId: { type: 'integer', description: 'variantId from that result, or omit' },
-      },
-      required: ['productId'],
     },
   },
   {
@@ -576,7 +592,7 @@ export function pickVariantForAsk(
   storeSlug: string,
   match: CatalogMatch,
   text: string,
-  stay: boolean
+  options: { anotherVariant?: boolean; shownVariantIds?: number[] } = {}
 ): CatalogMatch {
   const rows = variantRowsFor(storeSlug, match)
   const board = match.variantBoard
@@ -601,21 +617,23 @@ export function pickVariantForAsk(
       )
     if (hit) return hit
   }
+  if (!options.anotherVariant || wanted.length > 0) return match
+
+  const seen = new Set([...(options.shownVariantIds ?? []), match.variant?.id].filter(
+    (id): id is number => id != null
+  ).map(Number))
   const otherKey = askedOptionKey(text, board)
-  const wantsAnother =
-    stay &&
-    Boolean(otherKey) &&
-    /\b(vere|other|another|vallom|alle)\b/i.test(text) &&
-    wanted.length === 0
-  if (wantsAnother && otherKey) {
-    const current = optionValue(match, otherKey).toLowerCase()
-    const other = rows.find((row) => {
-      const value = optionValue(row, otherKey).toLowerCase()
-      return value && value !== current && row.inStock !== false
-    })
-    if (other) return other
+  const differs = (row: CatalogMatch) => {
+    if (row.inStock === false) return false
+    if (!otherKey) return row.variant?.id !== match.variant?.id
+    const value = optionValue(row, otherKey).toLowerCase()
+    return Boolean(value) && value !== optionValue(match, otherKey).toLowerCase()
   }
-  return match
+  return (
+    rows.find((row) => differs(row) && !seen.has(Number(row.variant?.id))) ??
+    rows.find(differs) ??
+    match
+  )
 }
 
 const SPOKEN_COLOUR_WORDS = [
@@ -889,6 +907,8 @@ export function createInboxAgentTools(input: {
   conversationId: number | null
   shopSells?: string[]
   lastShownTitle?: string | null
+  /** Product cards already sent this session, oldest first. */
+  shownProducts?: ShownProduct[]
   customerText?: string
   deps?: InboxAgentToolDeps
 }) {
@@ -900,8 +920,12 @@ export function createInboxAgentTools(input: {
   const shopSells = input.shopSells ?? []
   const lastShownTitle = input.lastShownTitle?.trim() ?? ''
   const customerText = input.customerText ?? ''
+  const shownProducts = input.shownProducts ?? []
+  const lastShownId = shownProducts[shownProducts.length - 1]?.productId ?? null
+  const shownIds = shownProducts.map((row) => row.productId)
   const cache = new Map<string, CatalogMatch>()
   const state: AgentTurnState = {
+    turn: null,
     shown: null,
     also: [],
     found: [],
@@ -911,21 +935,34 @@ export function createInboxAgentTools(input: {
     lookedUpOrders: false,
   }
 
+  /** The model said this turn is about the last card (details or another variant of it). */
   function stayingOnLast(): boolean {
-    const last = lastShownTitle || null
     return (
-      stayOnLastProduct(customerText, last, shopSells) ||
-      stayOnLastProduct(state.lastQuery, last, shopSells)
+      Boolean(lastShownTitle || lastShownId) &&
+      (state.turn === 'same_product' || state.turn === 'other_variant')
     )
   }
 
+  function leavesOutShown(): boolean {
+    return state.turn === 'different_product' || state.turn === 'browse_more'
+  }
+
+  function isLastProduct(row: CatalogMatch): boolean {
+    if (lastShownId != null && Number(row.product.id) === lastShownId) return true
+    return Boolean(lastShownTitle) && row.product.name.toLowerCase() === lastShownTitle.toLowerCase()
+  }
+
+  function wasShown(row: CatalogMatch): boolean {
+    return shownIds.includes(Number(row.product.id)) || isLastProduct(row)
+  }
+
+  function shownVariantIdsFor(row: CatalogMatch): number[] {
+    return shownProducts.find((item) => item.productId === Number(row.product.id))?.variantIds ?? []
+  }
+
   function lastProductRows(): CatalogMatch[] {
-    if (!lastShownTitle) return []
-    const want = lastShownTitle.toLowerCase()
-    const rows = [
-      ...cache.values(),
-      ...state.found,
-    ].filter((row) => row.product.name.toLowerCase() === want)
+    if (!lastShownTitle && lastShownId == null) return []
+    const rows = [...cache.values(), ...state.found].filter(isLastProduct)
     return rows.filter(
       (row, index, all) =>
         all.findIndex((item) => matchKey(item) === matchKey(row)) === index
@@ -935,7 +972,10 @@ export function createInboxAgentTools(input: {
   function pickStayMatch(fallback: CatalogMatch | null): CatalogMatch | null {
     const base = fallback ?? lastProductRows()[0] ?? null
     if (!base) return null
-    return pickVariantForAsk(input.store.slug, base, customerText, true)
+    return pickVariantForAsk(input.store.slug, base, customerText, {
+      anotherVariant: state.turn === 'other_variant',
+      shownVariantIds: shownVariantIdsFor(base),
+    })
   }
 
   function markShown(match: CatalogMatch, stay = false): void {
@@ -945,6 +985,7 @@ export function createInboxAgentTools(input: {
       : [...cache.values()].filter(
           (row, index, all) =>
             row.product.id !== match.product.id &&
+            !wasShown(row) &&
             all.findIndex((item) => item.product.id === row.product.id) === index
         )
     state.facts.push(`${match.product.name} ${formatMoney(match.price, input.store.currency)} ${match.url}`)
@@ -970,16 +1011,18 @@ export function createInboxAgentTools(input: {
 
   async function runTool(name: string, args: Record<string, unknown>): Promise<unknown> {
     if (name === 'search_products') {
+      state.turn = parseProductTurn(argString(args, 'turn'))
+      const stay = stayingOnLast() && Boolean(lastShownTitle)
+      const leaveOut = leavesOutShown()
       let query = cleanSearchQuery(argString(args, 'query'))
-      const stay =
-        Boolean(lastShownTitle) &&
-        (stayOnLastProduct(customerText, lastShownTitle, shopSells) ||
-          stayOnLastProduct(query, lastShownTitle, shopSells))
-      if (stay && lastShownTitle) query = lastShownTitle
-      else if (wantsOtherModels(customerText) && lastShownTitle) {
+      if (stay) query = lastShownTitle
+      else if (leaveOut && !query && lastShownTitle) {
         query = matchShopDepartment(lastShownTitle, shopSells) || lastShownTitle
       }
       state.lastQuery = query
+      const excludeProductIds = leaveOut
+        ? [...new Set([...shownIds, ...(lastShownId != null ? [lastShownId] : [])])]
+        : []
       const fromModel = argString(args, 'category')
       const namedDepts = matchAllShopDepartments(customerText, shopSells)
       const categoryName =
@@ -989,7 +1032,7 @@ export function createInboxAgentTools(input: {
       const size = argString(args, 'size') || extractAskedSize(customerText) || null
       const color = argString(args, 'color') || null
       const optionValue = argString(args, 'optionValue') || null
-      const searchOne = (q: string, category: string | null) =>
+      const searchOne = (q: string, category: string | null, exclude = excludeProductIds) =>
         search(
           input.store.id,
           input.store.slug,
@@ -1000,6 +1043,7 @@ export function createInboxAgentTools(input: {
             size,
             optionValue,
             categoryName: category,
+            excludeProductIds: exclude,
           },
           origin
         )
@@ -1016,10 +1060,9 @@ export function createInboxAgentTools(input: {
       } else {
         matches = filterMatchesByScore(await searchOne(query, categoryName))
       }
-      if (stay && lastShownTitle) {
-        const same = matches.filter(
-          (row) => row.product.name.toLowerCase() === lastShownTitle.toLowerCase()
-        )
+      if (leaveOut) matches = matches.filter((row) => !wasShown(row))
+      if (stay) {
+        const same = matches.filter(isLastProduct)
         if (same.length === 0) {
           const retry = filterMatchesByScore(
             await search(
@@ -1040,17 +1083,26 @@ export function createInboxAgentTools(input: {
       }
       remember(matches)
       state.found = matches
-      const shownRows =
-        stay && lastShownTitle
-          ? matches.filter(
-              (row) => row.product.name.toLowerCase() === lastShownTitle.toLowerCase()
-            )
-          : matches
+      const shownRows = stay ? matches.filter(isLastProduct) : matches
       const rows = (shownRows.length > 0 ? shownRows : matches).map((match) =>
         publicProduct(match, input.store.currency, input.channel, input.conversationId)
       )
       state.facts.push(JSON.stringify(rows))
       if (rows.length > 0) return { products: rows }
+
+      if (leaveOut) {
+        const before = filterMatchesByScore(await searchOne(query, categoryName, []))
+        if (before.length > 0) {
+          const allShown = {
+            products: [] as typeof rows,
+            allShown: true,
+            note: 'Every matching item was already shown in this chat. Say so honestly and share the store link.',
+            storeLink: origin,
+          }
+          state.facts.push(JSON.stringify(allShown))
+          return allShown
+        }
+      }
 
       let summary: StoreCatalogSummary = { productNames: [], categoryNames: shopSells }
       try {
@@ -1100,8 +1152,11 @@ export function createInboxAgentTools(input: {
       const stay = stayingOnLast()
       const lastRow = lastProductRows()[0] ?? null
       const base = stay && lastRow ? lastRow : match
-      const shown = pickVariantForAsk(input.store.slug, base, customerText, stay)
-      markShown(shown, stay && shown.product.name.toLowerCase() === lastShownTitle.toLowerCase())
+      const shown = pickVariantForAsk(input.store.slug, base, customerText, {
+        anotherVariant: state.turn === 'other_variant',
+        shownVariantIds: shownVariantIdsFor(base),
+      })
+      markShown(shown, stay && isLastProduct(shown))
       return { shown: shown.product.name, url: shown.url }
     }
 
@@ -1171,20 +1226,15 @@ export function createInboxAgentTools(input: {
 
   function showBestSearchMatch(): void {
     if (state.shown || state.found.length === 0) return
-    const last = lastShownTitle.toLowerCase()
     const stay = stayingOnLast()
-    const same = last
-      ? state.found.find((row) => row.product.name.toLowerCase() === last) ?? null
-      : null
+    const same = state.found.find(isLastProduct) ?? null
     if (stay && same) {
       markShown(pickStayMatch(same) ?? same, true)
       return
     }
-    if (stay && last) return
+    if (stay) return
     const pick =
-      (!stay && last
-        ? state.found.find((row) => row.product.name.toLowerCase() !== last)
-        : null) ?? state.found[0]
+      (leavesOutShown() ? state.found.find((row) => !wasShown(row)) : null) ?? state.found[0]
     markShown(pick, false)
   }
 

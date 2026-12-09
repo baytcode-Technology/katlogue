@@ -43,9 +43,54 @@ export async function fetchRecentConversationHistory(input: {
       const role: ConversationHistoryLine['role'] =
         m.direction === 'inbound' ? 'customer' : 'store'
       const at: string | null = m.timestamp ?? m.created_at ?? null
-      return { role, text: trimmed, at }
+      const shown =
+        role === 'store' && 'raw_payload' in m ? shownFromPayload(m.raw_payload) : null
+      return shown ? { role, text: trimmed, at, shown } : { role, text: trimmed, at }
     })
     .filter((line): line is ConversationHistoryLine => line !== null)
+}
+
+function shownFromPayload(raw: unknown): ConversationHistoryLine['shown'] {
+  if (!raw || typeof raw !== 'object') return null
+  const payload = raw as Record<string, unknown>
+  if (payload.source !== 'inbox_ai') return null
+  const productId = Number(payload.productId)
+  if (!Number.isInteger(productId) || productId <= 0) return null
+  const variantId = payload.variantId == null ? null : Number(payload.variantId)
+  return {
+    productId,
+    variantId: Number.isInteger(variantId) ? variantId : null,
+    title: typeof payload.productTitle === 'string' ? payload.productTitle : '',
+  }
+}
+
+export type ShownProduct = NonNullable<ConversationHistoryLine['shown']> & {
+  variantIds: number[]
+}
+
+/** Products we sent as cards in this session, oldest first, one entry per product. */
+export function extractShownProducts(lines: ConversationHistoryLine[]): ShownProduct[] {
+  const byId = new Map<number, ShownProduct>()
+  for (const line of lines) {
+    if (line.role !== 'store' || !line.shown) continue
+    const { productId, variantId, title } = line.shown
+    const existing = byId.get(productId)
+    if (existing) {
+      byId.delete(productId)
+      if (variantId != null && !existing.variantIds.includes(variantId)) {
+        existing.variantIds.push(variantId)
+      }
+      byId.set(productId, { ...existing, variantId, title: title || existing.title })
+      continue
+    }
+    byId.set(productId, {
+      productId,
+      variantId,
+      title,
+      variantIds: variantId != null ? [variantId] : [],
+    })
+  }
+  return [...byId.values()]
 }
 
 export function formatConversationHistory(lines: ConversationHistoryLine[]): string | null {

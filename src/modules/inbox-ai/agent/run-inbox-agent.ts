@@ -13,6 +13,7 @@ import {
 } from '../services/catalog-search.service.js'
 import {
   extractLastShownProduct,
+  extractShownProducts,
   formatConversationHistory,
   type InboxAiChannel,
 } from '../services/conversation-history.service.js'
@@ -38,10 +39,7 @@ import {
   optionBoardLine,
   optionPhotoKey,
   queryIdentityTokens,
-  stayOnLastProduct,
-  wantsAlsoList,
   wantsOptionPhotos,
-  wantsOtherModels,
   wantsWholeStoreShare,
   boardSpokenOverride,
   type InboxAgentToolDeps,
@@ -163,7 +161,14 @@ export async function runInboxAgent(input: {
   const detected = detectCustomerLanguage(input.customerText, input.recentMessages)
   const homeUrl = getStoreHomeUrl(input.store)
   const history = formatConversationHistory(input.recentMessages)
-  const lastShown = extractLastShownProduct(input.recentMessages)
+  const shownProducts = extractShownProducts(input.recentMessages)
+  const lastCard = shownProducts[shownProducts.length - 1]
+  const lastShown = lastCard?.title
+    ? { title: lastCard.title, url: null as string | null }
+    : extractLastShownProduct(input.recentMessages)
+  const shownList = shownProducts
+    .map((row) => `- ${row.title || `product ${row.productId}`} (productId ${row.productId})`)
+    .join('\n')
   const languageLine =
     detected.language === 'Malayalam' && detected.scriptStyle === 'malayalam_script'
       ? 'Reply in Malayalam script only.'
@@ -173,8 +178,9 @@ export async function runInboxAgent(input: {
   const userMessage = [
     history ? `Recent chat:\n${history}` : '',
     lastShown
-      ? `Last product card we sent: ${lastShown.title}. That photo is the product until they name a new type. Size/colour = this listing's options from the tool result. "This one", discount, quantity, and book stay on it. Do not list other products unless they asked for more.`
+      ? `Last product card we sent: ${lastShown.title}. Size/colour of it = this listing's options from the tool result.`
       : '',
+    shownList ? `Already shown in this chat (oldest first):\n${shownList}` : '',
     languageLine,
     `Latest customer message:\n${input.customerText}`,
   ]
@@ -188,6 +194,7 @@ export async function runInboxAgent(input: {
     conversationId: input.conversationId,
     shopSells: input.shopSells,
     lastShownTitle: lastShown?.title ?? null,
+    shownProducts,
     customerText: input.customerText,
     deps: input.deps,
   })
@@ -221,11 +228,11 @@ export async function runInboxAgent(input: {
       recentMessages: input.recentMessages,
       shopSells: input.shopSells,
     })
-  const stay = stayOnLastProduct(input.customerText, lastShown?.title ?? null, input.shopSells)
+  let turn = tools.state.turn
+  let stay = Boolean(lastShown) && (turn === 'same_product' || turn === 'other_variant')
   const storeShare = wantsWholeStoreShare(input.customerText)
   const optionPhotos = wantsOptionPhotos(input.customerText)
   const placedOrder = route.kind === 'placed_order'
-  const otherModels = wantsOtherModels(input.customerText)
   const checkout = route.kind === 'book'
   const returnPolicy = route.kind === 'shop_fact' && route.ask === 'returns'
   const deliveryEta = route.kind === 'shop_fact' && route.ask === 'delivery'
@@ -233,28 +240,6 @@ export async function runInboxAgent(input: {
   const sessionTopic = detectSessionTopic(input.recentMessages)
   const thanksOnly =
     /^(ok(?:ay)?|thanks?|thank you|sheri)[\s.!,]*$/i.test(input.customerText.trim())
-
-  if (
-    otherModels &&
-    lastShown &&
-    tools.state.shown?.product.name.toLowerCase() === lastShown.title.toLowerCase()
-  ) {
-    const other =
-      tools.state.also.find(
-        (row) => row.product.name.toLowerCase() !== lastShown.title.toLowerCase()
-      ) ??
-      tools.state.found.find(
-        (row) => row.product.name.toLowerCase() !== lastShown.title.toLowerCase()
-      )
-    if (other) {
-      const previous = tools.state.shown
-      tools.state.shown = other
-      tools.state.also = [
-        previous,
-        ...tools.state.also.filter((row) => row.product.id !== other.product.id),
-      ].slice(0, 3)
-    }
-  }
 
   if (storeShare) {
     tools.state.shown = null
@@ -266,9 +251,11 @@ export async function runInboxAgent(input: {
     }
     tools.state.shown = null
     tools.state.also = []
-  } else if (!tools.state.shown && stay && lastShown) {
-    await tools.runTool('search_products', { query: lastShown.title })
+  } else if (!tools.state.shown && turn == null && lastShown && (checkout || deliveryEta)) {
+    await tools.runTool('search_products', { turn: 'same_product', query: lastShown.title })
     tools.showBestSearchMatch()
+    turn = tools.state.turn
+    stay = true
   }
 
   if (!placedOrder && (checkout || deliveryEta) && !tools.state.lookedUpOrders) {
@@ -478,11 +465,11 @@ export async function runInboxAgent(input: {
       : detected.language === 'Malayalam'
         ? 'Ithupole vereyum ind:'
         : 'We also have:'
-  const extras = wantsAlsoList(input.customerText, lastShown?.title ?? null, input.shopSells)
-  const identity = queryIdentityTokens(input.customerText, input.shopSells)
-  const departmentBrowse =
-    wantsOtherModels(input.customerText) ||
+  const namedSeveralDepartments =
     matchAllShopDepartments(input.customerText, input.shopSells).length >= 2
+  const departmentBrowse = turn === 'browse_more' || namedSeveralDepartments
+  const extras = !optionPhotos && !storeShare && departmentBrowse
+  const identity = queryIdentityTokens(tools.state.lastQuery, input.shopSells)
   let also = extras ? tools.state.also.slice(0, 3) : []
   if (extras && identity.length > 0 && !departmentBrowse) {
     also = also.filter((row) => extraHitsIdentity(row.product.name, identity)).slice(0, 3)
@@ -506,9 +493,11 @@ export async function runInboxAgent(input: {
             return {
               imageUrl,
               caption: [label, formatProductCaption(row, input.store.currency)].filter(Boolean).join('\n\n'),
+              productId: Number(row.product.id),
+              variantId: row.variant?.id != null ? Number(row.variant.id) : null,
             }
           })
-          .filter((card): card is { imageUrl: string; caption: string } => card != null)
+          .filter((card): card is NonNullable<typeof card> => card != null)
       : []
 
   const igExtras =

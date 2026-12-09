@@ -142,6 +142,7 @@ function toFunctionDeclaration(tool: LlmToolDefinition): FunctionDeclaration {
     properties[key] = {
       type: spec.type === 'integer' ? Type.INTEGER : Type.STRING,
       description: spec.description,
+      ...(spec.enum ? { enum: spec.enum, format: 'enum' } : {}),
     }
   }
   return {

@@ -12,8 +12,10 @@ import type { Product } from '../../products/types/product.types.js'
 import { detectLanguageAndScript } from '../../../shared/lib/detect-language-script.js'
 import { replyUsesOnlyToolFacts, sanitizeAgentSpoken } from '../agent/agent-guard.js'
 import { buildInboxAgentSystemPrompt } from '../agent/inbox-agent-prompt.js'
+import { extractShownProducts } from '../services/conversation-history.service.js'
 import {
   cleanSearchQuery,
+  INBOX_AGENT_TOOLS,
   looksLikePlacedOrderAsk,
   matchAllShopDepartments,
   matchShopDepartment,
@@ -456,7 +458,10 @@ async function main(): Promise<void> {
         },
       },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'colour shirts' } })
+        await runTool({
+          name: 'search_products',
+          args: { turn: 'other_variant', query: 'shirts' },
+        })
         await runTool({ name: 'show_product', args: { productId: 8 } })
         return 'Linen shirt um und sir.'
       }) as Completer,
@@ -484,7 +489,10 @@ async function main(): Promise<void> {
         },
       },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'size 30 pants' } })
+        await runTool({
+          name: 'search_products',
+          args: { turn: 'same_product', query: 'pants', size: '30' },
+        })
         await runTool({ name: 'show_product', args: { productId: 20 } })
         return 'Ee Relaxed trousers 30 size available alla.'
       }) as Completer,
@@ -514,7 +522,10 @@ async function main(): Promise<void> {
         searchCatalog: async () => [relaxed, lycra30],
       },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'discount trousers' } })
+        await runTool({
+          name: 'search_products',
+          args: { turn: 'same_product', query: 'trousers' },
+        })
         await runTool({ name: 'show_product', args: { productId: 20 } })
         return 'Ee Relaxed Men White Cotton Blend Trousers enthayalum vere chodyam undo?'
       }) as Completer,
@@ -536,7 +547,10 @@ async function main(): Promise<void> {
         searchCatalog: async () => [relaxed, lycra30],
       },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'pants', size: '30' } })
+        await runTool({
+          name: 'search_products',
+          args: { turn: 'browse_more', query: 'pants', size: '30' },
+        })
         await runTool({ name: 'show_product', args: { productId: 20 } })
         return 'Ithupole vereyum pants und sir.'
       }) as Completer,
@@ -596,7 +610,7 @@ async function main(): Promise<void> {
       completeWithTools: (async (_system, _history, _tools, runTool) => {
         const found = (await runTool({
           name: 'search_products',
-          args: { query: 'colour' },
+          args: { turn: 'other_variant', query: 'shirt' },
         })) as { products: Array<{ optionValues?: Record<string, string[]> }> }
         assert.ok(found.products[0]?.optionValues?.Colour?.includes('Sky Blue'))
         await runTool({ name: 'show_product', args: { productId: 18 } })
@@ -629,7 +643,7 @@ async function main(): Promise<void> {
       shopSells: ['Shirt', 'Pants', 'T Shirt'],
       deps: { searchCatalog: async () => [metroShirt] },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: '3nteyum' } })
+        await runTool({ name: 'search_products', args: { turn: 'same_product', query: 'shirt' } })
         return '3nteyum ayack ippo nammal sell cheyyunnilla sir.'
       }) as Completer,
     })
@@ -714,7 +728,7 @@ async function main(): Promise<void> {
       shopSells: ['Phones'],
       deps: { searchCatalog: async () => [phoneX] },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'phone' } })
+        await runTool({ name: 'search_products', args: { turn: 'other_variant', query: 'phone' } })
         await runTool({ name: 'show_product', args: { productId: 40 } })
         return '8GB mathram und sir.'
       }) as Completer,
@@ -742,7 +756,7 @@ async function main(): Promise<void> {
         searchCatalog: async () => [checkShirt, linenShirt, metroShirt],
       },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'shirt' } })
+        await runTool({ name: 'search_products', args: { turn: 'browse_more', query: 'shirt' } })
         await runTool({ name: 'show_product', args: { productId: 18 } })
         return 'Shirt models ithu nokku sir.'
       }) as Completer,
@@ -799,7 +813,10 @@ async function main(): Promise<void> {
         },
       },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'colour shirts' } })
+        await runTool({
+          name: 'search_products',
+          args: { turn: 'different_product', query: 'colour shirts' },
+        })
         return 'Vere colour shirt um und sir.'
       }) as Completer,
     })
@@ -925,14 +942,18 @@ async function main(): Promise<void> {
     assert.match(prompt, /fix this code/)
     assert.match(prompt, /Do not answer them/)
     assert.match(prompt, /How can I assist you/)
-    assert.match(prompt, /last photo\/card is the product/)
+    assert.match(prompt, /Every search_products call carries "turn"/)
+    assert.match(prompt, /different_product/)
     assert.match(prompt, /optionValues/)
     assert.match(prompt, /one photo per variant/)
     assert.match(prompt, /No markdown, no \[here\]\(url\)/)
     assert.match(prompt, /closeNames/)
     assert.match(prompt, /website is wrong/)
     assert.match(prompt, /already placed/)
-    assert.match(prompt, /vere models/)
+    assert.match(prompt, /in whatever language they write/)
+    assert.match(prompt, /Code sends the photo, price, options, and link/)
+    assert.doesNotMatch(prompt, /MUST call show_product/)
+    assert.doesNotMatch(prompt, /\bvere\b/)
   })
 
   await test('honesty reject still keeps the shown product', async () => {
@@ -980,7 +1001,7 @@ async function main(): Promise<void> {
         },
       },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'piece price' } })
+        await runTool({ name: 'search_products', args: { turn: 'same_product', query: 'trousers' } })
         await runTool({ name: 'show_product', args: { productId: 4 } })
         return 'Yes sir, 3 piece discount und.'
       }) as Completer,
@@ -1150,7 +1171,7 @@ async function main(): Promise<void> {
         searchCatalog: async () => [checkShirt, linenShirt, metroShirt],
       },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'models' } })
+        await runTool({ name: 'search_products', args: { turn: 'different_product', query: 'shirt' } })
         await runTool({ name: 'show_product', args: { productId: 9 } })
         return 'Vere optionsum und. Ithu nokku.'
       }) as Completer,
@@ -1229,7 +1250,7 @@ async function main(): Promise<void> {
       shopSells: ['T Shirt'],
       deps: { searchCatalog: async () => [forceTee] },
       completeWithTools: (async (_system, _history, _tools, runTool) => {
-        await runTool({ name: 'search_products', args: { query: 'colour' } })
+        await runTool({ name: 'search_products', args: { turn: 'other_variant', query: 't shirt' } })
         await runTool({ name: 'show_product', args: { productId: 21, variantId: 116 } })
         return 'Yes sir, ithu und.'
       }) as Completer,
@@ -1531,6 +1552,156 @@ async function main(): Promise<void> {
     assert.equal(reason, 'cancel')
     assert.equal(result?.staffHandoff, 'warn')
     assert.match(result?.reply.primaryText ?? '', /helpline/i)
+  })
+
+  console.log('\n=== AI-decided product turns (any language) ===')
+
+  const shownCard = (match: CatalogMatch) => ({
+    role: 'store' as const,
+    text: `Yes sir, ithu nokku.\n${match.url}`,
+    shown: {
+      productId: Number(match.product.id),
+      variantId: match.variant?.id != null ? Number(match.variant.id) : null,
+      title: match.product.name,
+    },
+  })
+
+  await test('extractShownProducts keeps one entry per product with every shown variant', () => {
+    const shown = extractShownProducts([
+      shownCard(metroGreen),
+      { role: 'customer', text: 'vere colour undo' },
+      shownCard(linenShirt),
+      shownCard(metroBlue),
+    ])
+    assert.deepEqual(
+      shown.map((row) => row.productId),
+      [8, 18]
+    )
+    assert.deepEqual(shown[1].variantIds, [82, 83])
+  })
+
+  const otherShirtAsks = [
+    'vere ethelum shirt ondo',
+    'any other shirt?',
+    'aur koi shirt hai?',
+    'வேற ஷர்ட் இருக்கா?',
+    'വേറെ ഷർട്ട് ഉണ്ടോ?',
+  ]
+  for (const ask of otherShirtAsks) {
+    await test(`different_product leaves out shown shirts: ${ask}`, async () => {
+      let excluded: number[] = []
+      const result = await runInboxAgent({
+        store,
+        channel: 'whatsapp',
+        customerText: ask,
+        recentMessages: [shownCard(linenShirt), shownCard(metroShirt)],
+        customerPhone: null,
+        conversationId: 11,
+        shopSells: ['Shirt'],
+        deps: {
+          searchCatalog: async (_storeId, _slug, _currency, filters) => {
+            excluded = typeof filters === 'string' ? [] : filters.excludeProductIds ?? []
+            return [metroShirt, linenShirt, checkShirt].filter(
+              (row) => !excluded.includes(Number(row.product.id))
+            )
+          },
+        },
+        completeWithTools: (async (_system, _history, _tools, runTool) => {
+          await runTool({
+            name: 'search_products',
+            args: { turn: 'different_product', query: 'shirt' },
+          })
+          return 'Ithu nokku sir.'
+        }) as Completer,
+      })
+      assert.deepEqual([...excluded].sort(), [18, 8].sort())
+      assert.equal(result?.reply.primaryMatch?.product.name, 'Check Shirt')
+    })
+  }
+
+  await test('browse_more with everything already shown sends no repeat card', async () => {
+    let allShown = false
+    const result = await runInboxAgent({
+      store,
+      channel: 'whatsapp',
+      customerText: 'show any other products',
+      recentMessages: [shownCard(linenShirt), shownCard(checkShirt)],
+      customerPhone: null,
+      conversationId: 11,
+      shopSells: ['Shirt'],
+      deps: {
+        searchCatalog: async (_storeId, _slug, _currency, filters) => {
+          const excluded = typeof filters === 'string' ? [] : filters.excludeProductIds ?? []
+          return [linenShirt, checkShirt].filter(
+            (row) => !excluded.includes(Number(row.product.id))
+          )
+        },
+      },
+      completeWithTools: (async (_system, _history, _tools, runTool) => {
+        const found = (await runTool({
+          name: 'search_products',
+          args: { turn: 'browse_more', query: 'shirt' },
+        })) as { allShown?: boolean }
+        allShown = Boolean(found.allShown)
+        return 'Ithrayum aanu sir ippo ullath.'
+      }) as Completer,
+    })
+    assert.equal(allShown, true)
+    assert.equal(result?.reply.primaryMatch, null)
+  })
+
+  await test('other_variant picks a colour not shown yet', async () => {
+    const result = await runInboxAgent({
+      store,
+      channel: 'whatsapp',
+      customerText: 'vere colour undo',
+      recentMessages: [shownCard(metroGreen), shownCard(metroBlue)],
+      customerPhone: null,
+      conversationId: 11,
+      shopSells: ['Shirt'],
+      deps: { searchCatalog: async () => [metroShirt, linenShirt] },
+      completeWithTools: (async (_system, _history, _tools, runTool) => {
+        await runTool({ name: 'search_products', args: { turn: 'other_variant', query: 'shirt' } })
+        return 'Ithu nokku sir.'
+      }) as Completer,
+    })
+    assert.equal(result?.reply.primaryMatch?.product.id, 18)
+    assert.equal(result?.reply.primaryMatch?.variant?.options?.Colour, 'Yellow')
+  })
+
+  await test('same_product stays on the last card for a price question', async () => {
+    const result = await runInboxAgent({
+      store,
+      channel: 'whatsapp',
+      customerText: 'ithinte price',
+      recentMessages: [shownCard(linenShirt), shownCard(checkShirt)],
+      customerPhone: null,
+      conversationId: 11,
+      shopSells: ['Shirt'],
+      deps: { searchCatalog: async () => [linenShirt, checkShirt, metroShirt] },
+      completeWithTools: (async (_system, _history, _tools, runTool) => {
+        await runTool({ name: 'search_products', args: { turn: 'same_product', query: 'shirt' } })
+        await runTool({ name: 'show_product', args: { productId: 8 } })
+        return 'Ithinte price ₹499 aanu sir.'
+      }) as Completer,
+    })
+    assert.equal(result?.reply.primaryMatch?.product.name, 'Check Shirt')
+  })
+
+  await test('search_products tool requires turn with the five values', () => {
+    const tool = INBOX_AGENT_TOOLS.find((row) => row.name === 'search_products')
+    assert.ok(tool?.parameters.required?.includes('turn'))
+    assert.deepEqual(tool?.parameters.properties.turn?.enum, [
+      'same_product',
+      'other_variant',
+      'different_product',
+      'browse_more',
+      'new_search',
+    ])
+    assert.equal(
+      INBOX_AGENT_TOOLS.some((row) => row.name === 'show_product'),
+      false
+    )
   })
 
   if (failed > 0) {

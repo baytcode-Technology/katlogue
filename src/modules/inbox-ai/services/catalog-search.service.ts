@@ -51,6 +51,8 @@ export type CatalogSearchFilters = {
   size?: string | null
   optionValue?: string | null
   categoryName?: string | null
+  /** Products already shown in this chat, left out so "another one" finds something new. */
+  excludeProductIds?: number[]
 }
 
 const MAX_RESULTS = 5
@@ -629,10 +631,13 @@ export async function searchCatalog(
   normalized.query = trimmed
   if (!trimmed && !normalized.color && !normalized.size && !normalized.categoryName) return []
 
-  const [products, categories] = await Promise.all([
+  const [allProducts, categories] = await Promise.all([
     findActiveProductsByStoreId(storeId),
     categoryRepository.findCategoriesByStoreId(storeId),
   ])
+  const excluded = new Set((normalized.excludeProductIds ?? []).map(Number))
+  const products =
+    excluded.size > 0 ? allProducts.filter((p) => !excluded.has(Number(p.id))) : allProducts
   const variantMap = await findVariantsByProductIds(products.map((p) => p.id))
   const categoryNamesById = new Map(categories.map((c) => [c.id, c.name]))
 

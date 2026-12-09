@@ -91,6 +91,8 @@ export type ConversationHistoryLine = {
   text: string
   /** When the message was sent. Used to ignore chat from a previous visit. */
   at?: string | null
+  /** Product card this store message carried (inbox AI only). */
+  shown?: { productId: number; variantId: number | null; title: string } | null
 }
 
 export type ParseCustomerIntentOptions = {

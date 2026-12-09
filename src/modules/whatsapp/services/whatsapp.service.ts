@@ -35,6 +35,7 @@ export type ParsedWebhookStatus = {
   status: 'sent' | 'delivered' | 'read' | 'failed'
   timestamp: string | null
   recipientId: string | null
+  error: string | null
   raw: unknown
 }
 
@@ -100,6 +101,7 @@ type WebhookBody = {
           status?: string
           timestamp?: string
           recipient_id?: string
+          errors?: Array<{ code?: number; title?: string; message?: string }>
         }>
       }
     }>
@@ -134,6 +136,15 @@ function normalizeStatus(value: string | undefined): ParsedWebhookStatus['status
     return status
   }
   return null
+}
+
+export function formatStatusError(
+  error: { code?: number; title?: string; message?: string } | undefined
+): string | null {
+  if (!error) return null
+  const text = (error.title || error.message || '').trim()
+  const line = [error.code != null ? String(error.code) : '', text].filter(Boolean).join(' ')
+  return line || null
 }
 
 /** Resolve per-store credentials; global env fallback only in non-production. */
@@ -255,6 +266,7 @@ export function parseWebhookPayload(body: unknown): ParsedWebhookChange[] {
           recipientId: status.recipient_id
             ? normalizeWhatsAppNumber(status.recipient_id)
             : null,
+          error: formatStatusError(status.errors?.[0]),
           raw: status,
         })
       }
@@ -411,10 +423,14 @@ export async function sendTemplateMessage(
   }
 }
 
-/** Mark an inbound message as read (shows blue ticks to customer). */
+/**
+ * Mark an inbound message as read (blue ticks). With typing, the customer's
+ * WhatsApp shows "typing…" for about 25 seconds or until our reply is sent.
+ */
 export async function markAsRead(input: {
   metaMessageId: string
   credentials: WhatsAppCredentials
+  typing?: boolean
 }): Promise<void> {
   try {
     await axios.post(
@@ -423,6 +439,7 @@ export async function markAsRead(input: {
         messaging_product: 'whatsapp',
         status: 'read',
         message_id: input.metaMessageId,
+        ...(input.typing ? { typing_indicator: { type: 'text' } } : {}),
       },
       { headers: authHeaders(input.credentials), timeout: 10_000 }
     )

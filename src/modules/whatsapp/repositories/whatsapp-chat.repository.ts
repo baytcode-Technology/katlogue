@@ -222,38 +222,45 @@ export async function findMessageByMetaMessageId(
 
 
 
+/** Statuses a message may move from, so late webhooks never move it backwards. */
+const STATUS_PREDECESSORS: Partial<Record<WhatsAppMessageStatus, WhatsAppMessageStatus[]>> = {
+  sent: ['pending'],
+  delivered: ['pending', 'sent'],
+  read: ['pending', 'sent', 'delivered'],
+  failed: ['pending', 'sent', 'delivered'],
+}
+
 export async function updateMessageStatus(input: {
-
   metaMessageId: string
-
   status: WhatsAppMessageStatus
+  statusError?: string | null
+}): Promise<{ updated: WhatsAppMessage | null; exists: boolean }> {
+  const from = STATUS_PREDECESSORS[input.status] ?? []
+  const patch: Record<string, unknown> = { status: input.status }
+  if (input.status === 'failed') patch.status_error = input.statusError ?? null
 
-}): Promise<WhatsAppMessage | null> {
+  const run = (values: Record<string, unknown>) =>
+    supabaseAdmin
+      .from('whatsapp_messages')
+      .update(values)
+      .eq('meta_message_id', input.metaMessageId)
+      .in('status', from)
+      .select('*')
+      .maybeSingle()
 
-  const { data, error } = await supabaseAdmin
-
-    .from('whatsapp_messages')
-
-    .update({ status: input.status })
-
-    .eq('meta_message_id', input.metaMessageId)
-
-    .select('*')
-
-    .maybeSingle()
-
-
-
-  if (error) {
-
-    throw new AppError(400, error.message, 'WHATSAPP_MESSAGE_STATUS_UPDATE_FAILED')
-
+  let { data, error } = await run(patch)
+  // Databases without migration 060 have no status_error column.
+  if (error && 'status_error' in patch && /status_error/i.test(error.message)) {
+    ;({ data, error } = await run({ status: input.status }))
   }
 
+  if (error) {
+    throw new AppError(400, error.message, 'WHATSAPP_MESSAGE_STATUS_UPDATE_FAILED')
+  }
+  if (data) return { updated: data as WhatsAppMessage, exists: true }
 
-
-  return (data as WhatsAppMessage) ?? null
-
+  const existing = await findMessageByMetaMessageId(input.metaMessageId)
+  return { updated: null, exists: Boolean(existing) }
 }
 
 

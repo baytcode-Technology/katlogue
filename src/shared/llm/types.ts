@@ -12,6 +12,7 @@ export type LlmCompleteOptions = {
 export type LlmToolParameter = {
   type: 'string' | 'integer'
   description?: string
+  enum?: string[]
 }
 
 export type LlmToolDefinition = {

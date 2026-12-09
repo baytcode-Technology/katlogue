@@ -2,7 +2,7 @@ import crypto from 'crypto'
 
 import { normalizeWhatsAppNumber } from '../../../shared/utils/phone.js'
 import { parseWhatsAppMessageContent } from './whatsapp-message-content.service.js'
-import type { ParsedWebhookMessage } from './whatsapp.service.js'
+import { formatStatusError, type ParsedWebhookMessage } from './whatsapp.service.js'
 
 export type ParsedContactSync = {
   phone: string
@@ -20,6 +20,7 @@ export type WebhookFieldEvent = {
     status: 'sent' | 'delivered' | 'read' | 'failed'
     timestamp: string | null
     recipientId: string | null
+    error: string | null
     raw: unknown
   }>
   contacts: ParsedContactSync[]
@@ -208,6 +209,7 @@ export function parseWebhookFieldEvents(body: unknown): WebhookFieldEvent[] {
             status?: string
             timestamp?: string
             recipient_id?: string
+            errors?: Array<{ code?: number; title?: string; message?: string }>
           }
           const metaMessageId = status.id?.trim()
           const normalized = status.status?.trim().toLowerCase()
@@ -224,6 +226,7 @@ export function parseWebhookFieldEvents(body: unknown): WebhookFieldEvent[] {
             recipientId: status.recipient_id
               ? normalizeWhatsAppNumber(status.recipient_id)
               : null,
+            error: formatStatusError(status.errors?.[0]),
             raw: status,
           })
         }

@@ -178,9 +178,16 @@ export async function completeImageJson(input: {
 }
 
 function toOpenAiTool(tool: LlmToolDefinition): OpenAI.Chat.Completions.ChatCompletionTool {
-  const properties: Record<string, { type: 'string' | 'integer'; description?: string }> = {}
+  const properties: Record<
+    string,
+    { type: 'string' | 'integer'; description?: string; enum?: string[] }
+  > = {}
   for (const [key, spec] of Object.entries(tool.parameters.properties)) {
-    properties[key] = { type: spec.type, description: spec.description }
+    properties[key] = {
+      type: spec.type,
+      description: spec.description,
+      ...(spec.enum ? { enum: spec.enum } : {}),
+    }
   }
   return {
     type: 'function',

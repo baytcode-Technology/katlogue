@@ -4,6 +4,7 @@ import * as storeRepository from '../../stores/repositories/store.repository.js'
 import { notifyWhatsAppChat } from '../../notifications/services/send-store-notification.service.js'
 import { handleInboundInboxAi } from '../../inbox-ai/index.js'
 import { handleWhatsAppCheckoutImage } from '../../inbox-ai/services/whatsapp-chat-checkout.service.js'
+import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
 import { formatWhatsAppDisplayNumber } from '../../../shared/utils/phone.js'
 import { emitToStore } from '../../../websocket/index.js'
 import { SOCKET_EVENTS } from '../../../websocket/events.js'
@@ -202,11 +203,13 @@ export async function processWhatsAppWebhook(body: unknown): Promise<void> {
         incrementUnread: true,
       })
 
+      let conversation: Awaited<ReturnType<typeof chatRepository.findConversationById>> = null
+
       if (result) {
         const { saved, customer } = result
         emitNewMessage(store.id, saved.conversation_id, saved)
 
-        const conversation = await chatRepository.findConversationById({
+        conversation = await chatRepository.findConversationById({
           storeId: store.id,
           conversationId: saved.conversation_id,
         })
@@ -250,6 +253,7 @@ export async function processWhatsAppWebhook(body: unknown): Promise<void> {
             messageId: saved.id,
             textBody: msg.textBody,
             customerKey: msg.from,
+            metaMessageId: msg.metaMessageId,
           })
         }
 
@@ -265,7 +269,16 @@ export async function processWhatsAppWebhook(body: unknown): Promise<void> {
       }
 
       if (credentials && msg.type === 'text') {
-        void markAsRead({ metaMessageId: msg.metaMessageId, credentials }).catch((err) => {
+        const aiWillReply =
+          Boolean(result && msg.textBody?.trim() && result.saved.id) &&
+          hasPremiumAccess(store) &&
+          store.ai_auto_reply_enabled === true &&
+          conversation?.reply_mode !== 'manual'
+        void markAsRead({
+          metaMessageId: msg.metaMessageId,
+          credentials,
+          typing: aiWillReply,
+        }).catch((err) => {
           console.error('[whatsapp] markAsRead failed', err)
         })
       }
@@ -293,23 +306,54 @@ export async function processWhatsAppWebhook(body: unknown): Promise<void> {
         console.error('[whatsapp] message delivery failed', {
           metaMessageId: status.metaMessageId,
           recipientId: status.recipientId,
+          error: status.error,
           raw: status.raw,
         })
       }
 
-      const updated = await chatRepository.updateMessageStatus({
-        metaMessageId: status.metaMessageId,
-        status: status.status,
-      })
-
-      if (!updated) continue
-
-      emitToStore(store.id, SOCKET_EVENTS.MESSAGE_STATUS, {
-        storeId: Number(store.id),
-        conversationId: Number(updated.conversation_id),
-        metaMessageId: updated.meta_message_id,
-        status: updated.status,
-      })
+      const applied = await applyMessageStatus(store.id, status)
+      if (!applied) scheduleStatusRetry(store.id, status)
     }
   }
+}
+
+type StatusEvent = {
+  metaMessageId: string
+  status: 'sent' | 'delivered' | 'read' | 'failed'
+  error: string | null
+}
+
+/** Returns false only when the message row does not exist yet. */
+async function applyMessageStatus(storeId: number, status: StatusEvent): Promise<boolean> {
+  const { updated, exists } = await chatRepository.updateMessageStatus({
+    metaMessageId: status.metaMessageId,
+    status: status.status,
+    statusError: status.error,
+  })
+  if (!updated) return exists
+
+  emitToStore(storeId, SOCKET_EVENTS.MESSAGE_STATUS, {
+    storeId: Number(storeId),
+    conversationId: Number(updated.conversation_id),
+    metaMessageId: updated.meta_message_id,
+    status: updated.status,
+  })
+  return true
+}
+
+/** Meta can report a status before we have saved the outbound row (common for fast media failures). */
+const STATUS_RETRY_DELAYS_MS = [2_000, 6_000]
+
+function scheduleStatusRetry(storeId: number, status: StatusEvent, attempt = 0): void {
+  const delay = STATUS_RETRY_DELAYS_MS[attempt]
+  if (delay == null) return
+  setTimeout(() => {
+    applyMessageStatus(storeId, status)
+      .then((applied) => {
+        if (!applied) scheduleStatusRetry(storeId, status, attempt + 1)
+      })
+      .catch((err) => {
+        console.error('[whatsapp] status retry failed', status.metaMessageId, err)
+      })
+  }, delay).unref?.()
 }

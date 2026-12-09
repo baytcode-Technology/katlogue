@@ -79,6 +79,8 @@ export type WhatsAppMessage = {
 
   status: WhatsAppMessageStatus
 
+  status_error?: string | null
+
   raw_payload: unknown
 
   timestamp: string | null

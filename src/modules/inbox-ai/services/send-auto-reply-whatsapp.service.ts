@@ -9,33 +9,10 @@ import {
   sendTextMessage,
 } from '../../whatsapp/services/whatsapp.service.js'
 
-function imageFileFromResponse(imageUrl: string, contentType: unknown): {
-  mimeType: string
-  filename: string
-} {
-  const header = typeof contentType === 'string' ? contentType.split(';')[0].trim().toLowerCase() : ''
-  let path = imageUrl.toLowerCase()
-  try {
-    path = new URL(imageUrl).pathname.toLowerCase()
-  } catch {
-    // keep the raw string for extension checks
-  }
-
-  const mimeType =
-    header === 'image/png' || header === 'image/webp' || header === 'image/gif' || header === 'image/jpeg'
-      ? header
-      : path.endsWith('.png')
-        ? 'image/png'
-        : path.endsWith('.webp')
-          ? 'image/webp'
-          : path.endsWith('.gif')
-            ? 'image/gif'
-            : 'image/jpeg'
-
-  const ext =
-    mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : mimeType === 'image/gif' ? 'gif' : 'jpg'
-
-  return { mimeType, filename: `product.${ext}` }
+export type InboxAiShownProduct = {
+  productId: number
+  variantId: number | null
+  title: string
 }
 
 export async function sendAutoReplyWhatsAppText(input: {
@@ -43,6 +20,7 @@ export async function sendAutoReplyWhatsAppText(input: {
   conversationId: number
   customerWaNumber: string
   message: string
+  shown?: InboxAiShownProduct | null
 }): Promise<void> {
   const store = await storeRepository.findStoreById(input.storeId)
   if (!store || !isWhatsAppReadyForStore(store)) return
@@ -66,7 +44,7 @@ export async function sendAutoReplyWhatsAppText(input: {
     type: 'text',
     textBody: message,
     preview: message,
-    rawPayload: { ...(metaResult.raw as object), source: 'inbox_ai' },
+    rawPayload: inboxAiPayload(metaResult.raw, input.shown),
     duplicate: 'reload',
   })
 }
@@ -77,6 +55,7 @@ export async function sendAutoReplyWhatsAppImage(input: {
   customerWaNumber: string
   imageUrl: string
   caption?: string
+  shown?: InboxAiShownProduct | null
 }): Promise<void> {
   const store = await storeRepository.findStoreById(input.storeId)
   if (!store || !isWhatsAppReadyForStore(store)) return
@@ -88,13 +67,12 @@ export async function sendAutoReplyWhatsAppImage(input: {
     responseType: 'arraybuffer',
     timeout: 30_000,
   })
-  const file = imageFileFromResponse(input.imageUrl, response.headers['content-type'])
   const uploaded = await uploadWhatsAppMediaBuffer({
     credentials,
     kind: 'image',
     buffer: Buffer.from(response.data),
-    mimeType: file.mimeType,
-    filename: file.filename,
+    mimeType: 'image/jpeg',
+    filename: 'product.jpg',
   })
 
   const metaResult = await sendMediaMessage({
@@ -117,7 +95,17 @@ export async function sendAutoReplyWhatsAppImage(input: {
     mediaId: uploaded.mediaId,
     mimeType: uploaded.mimeType,
     caption: input.caption ?? null,
-    rawPayload: { ...(metaResult.raw as object), source: 'inbox_ai' },
+    rawPayload: inboxAiPayload(metaResult.raw, input.shown),
     duplicate: 'reload',
   })
+}
+
+function inboxAiPayload(raw: unknown, shown?: InboxAiShownProduct | null): object {
+  return {
+    ...(raw as object),
+    source: 'inbox_ai',
+    ...(shown
+      ? { productId: shown.productId, variantId: shown.variantId, productTitle: shown.title }
+      : {}),
+  }
 }

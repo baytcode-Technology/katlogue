@@ -1,4 +1,8 @@
 import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
+import {
+  markAsRead,
+  resolveStoreWhatsAppCredentials,
+} from '../../whatsapp/services/whatsapp.service.js'
 import { emitToStore } from '../../../websocket/index.js'
 import { SOCKET_EVENTS } from '../../../websocket/events.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
@@ -51,7 +55,12 @@ export type HandleInboundInboxAiInput = {
   messageId: number
   textBody: string
   customerKey: string
+  /** Inbound WhatsApp message id, so a slow reply can refresh the typing indicator. */
+  metaMessageId?: string
 }
+
+/** WhatsApp hides "typing…" after about 25s. Refresh once if the reply is still running. */
+const TYPING_REFRESH_MS = 20_000
 
 type ReplyContext = {
   store: Store
@@ -163,6 +172,7 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
   if (!replyContext) return
 
   emitInboxAiTyping(input, true)
+  const stopTypingRefresh = scheduleWhatsAppTypingRefresh(input, replyContext.store)
 
   try {
     const { store, conversation } = replyContext
@@ -301,23 +311,55 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
       const waConversation = conversation as WhatsAppConversation
 
       if (reply.imageUrl && reply.primaryMatch) {
-        await sendAutoReplyWhatsAppImage({
+        const primary = reply.primaryMatch
+        const shown = {
+          productId: Number(primary.product.id),
+          variantId: primary.variant?.id != null ? Number(primary.variant.id) : null,
+          title: primary.product.name,
+        }
+
+        // Text goes first and on its own so a photo that fails never takes the price/link with it.
+        await sendAutoReplyWhatsAppText({
+          storeId: input.storeId,
+          conversationId: input.conversationId,
+          customerWaNumber: waConversation.customer_wa_number,
+          message: reply.primaryText,
+          shown,
+        })
+
+        await sendInboxAiImageSafely(input, {
           storeId: input.storeId,
           conversationId: input.conversationId,
           customerWaNumber: waConversation.customer_wa_number,
           imageUrl: reply.imageUrl,
-          caption: reply.primaryText.slice(0, 900),
+          caption: primary.product.name.slice(0, 900),
+          shown,
         })
 
         for (const card of reply.extraCards ?? []) {
           if (!card.imageUrl) continue
-          await sendAutoReplyWhatsAppImage({
+          const sent = await sendInboxAiImageSafely(input, {
             storeId: input.storeId,
             conversationId: input.conversationId,
             customerWaNumber: waConversation.customer_wa_number,
             imageUrl: card.imageUrl,
             caption: card.caption.slice(0, 900),
+            shown: card.productId
+              ? {
+                  productId: card.productId,
+                  variantId: card.variantId ?? null,
+                  title: primary.product.name,
+                }
+              : null,
           })
+          if (!sent) {
+            await sendAutoReplyWhatsAppText({
+              storeId: input.storeId,
+              conversationId: input.conversationId,
+              customerWaNumber: waConversation.customer_wa_number,
+              message: card.caption,
+            })
+          }
         }
 
         if (reply.followUpText?.trim()) {
@@ -361,7 +403,44 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
       message: igText,
     })
   } finally {
+    stopTypingRefresh()
     emitInboxAiTyping(input, false)
+  }
+}
+
+function scheduleWhatsAppTypingRefresh(
+  input: HandleInboundInboxAiInput,
+  store: Store
+): () => void {
+  if (input.channel !== 'whatsapp' || !input.metaMessageId) return () => undefined
+  const metaMessageId = input.metaMessageId
+  const timer = setTimeout(() => {
+    const credentials = resolveStoreWhatsAppCredentials(store)
+    if (!credentials) return
+    void markAsRead({ metaMessageId, credentials, typing: true }).catch((err) => {
+      console.error('[inbox-ai] typing refresh failed', err)
+    })
+  }, TYPING_REFRESH_MS)
+  timer.unref?.()
+  return () => clearTimeout(timer)
+}
+
+async function sendInboxAiImageSafely(
+  input: HandleInboundInboxAiInput,
+  image: Parameters<typeof sendAutoReplyWhatsAppImage>[0]
+): Promise<boolean> {
+  try {
+    await sendAutoReplyWhatsAppImage(image)
+    return true
+  } catch (err) {
+    console.error(
+      '[inbox-ai] image send failed store=%d conversation=%d url=%s: %s',
+      input.storeId,
+      input.conversationId,
+      image.imageUrl,
+      err instanceof Error ? err.message : err
+    )
+    return false
   }
 }
 

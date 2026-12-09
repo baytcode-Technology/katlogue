@@ -45,6 +45,8 @@ import type { InboxAiChannel } from './conversation-history.service.js'
 export type ProductImageCard = {
   imageUrl: string
   caption: string
+  productId?: number
+  variantId?: number | null
 }
 
 export type ProductReplyResult = {

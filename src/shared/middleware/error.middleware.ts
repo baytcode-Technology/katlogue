@@ -5,7 +5,9 @@ import { AppError } from '../errors/app.error.js'
 function multerErrorMessage(err: multer.MulterError): string {
   switch (err.code) {
     case 'LIMIT_FILE_SIZE':
-      return 'Each image must be 5MB or smaller'
+      return err.field === 'photo'
+        ? 'Each photo must be 15MB or smaller'
+        : 'Each image must be 5MB or smaller'
     case 'LIMIT_FILE_COUNT':
       return 'Maximum 15 images per upload'
     case 'LIMIT_UNEXPECTED_FILE':

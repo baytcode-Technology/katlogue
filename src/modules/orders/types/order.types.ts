@@ -31,6 +31,10 @@ export type OrderItemInput = {
 
   variant_id?: number
 
+  customer_photo_urls?: string[]
+
+  customer_note?: string
+
 }
 
 
@@ -64,6 +68,10 @@ export type CreateOrderInput = {
   /** When true, insufficient stock does not block the order; inventory may go negative. */
 
   offline?: boolean
+
+  /** Set by WhatsApp chat checkout. Photo-frame products cannot be placed on this path. */
+
+  chat_checkout?: boolean
 
 }
 

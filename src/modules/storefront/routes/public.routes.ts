@@ -13,7 +13,8 @@ import { getPublicCustomerByPhone } from '../../customers/controllers/get-public
 import { publicCustomerByPhoneQuerySchema } from '../../customers/validations/customer.validation.js'
 import { publicOrderStatusQuerySchema } from '../../payments/validations/payment-config.validation.js'
 import { verifyRazorpayPaymentBodySchema } from '../../payments/validations/verify-razorpay-payment.validation.js'
-import { paymentProofUpload } from '../../../shared/middleware/upload.middleware.js'
+import { customerPhotoUpload, paymentProofUpload } from '../../../shared/middleware/upload.middleware.js'
+import { uploadCustomerPhoto } from '../../uploads/controllers/upload-customer-photo.controller.js'
 import { uploadPaymentProof } from '../../uploads/controllers/upload-payment-proof.controller.js'
 import { verifyRazorpayPayment } from '../../orders/controllers/verify-razorpay-payment.controller.js'
 import { resolvePublicHost } from '../controllers/resolve-host.controller.js'
@@ -37,6 +38,11 @@ router.post(
   '/uploads/payment-proof',
   paymentProofUpload,
   uploadPaymentProof
+)
+router.post(
+  '/uploads/customer-photo',
+  customerPhotoUpload,
+  uploadCustomerPhoto
 )
 router.get(
   '/orders/:orderId/status',

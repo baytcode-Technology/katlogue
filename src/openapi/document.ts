@@ -2610,6 +2610,33 @@ export function buildOpenApiDocument() {
           },
         },
       },
+      '/api/public/uploads/customer-photo': {
+        post: {
+          tags: ['Public'],
+          summary: 'Upload a customer photo for a framed order',
+          description:
+            'Stores the original JPEG or PNG, up to 15MB, with no resize. Returns a public `url` to send on the order item as `customer_photo_urls`. Field name is `photo`.',
+          parameters: [{ name: 'X-Store-Slug', in: 'header', schema: { type: 'string' } }],
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  required: ['photo'],
+                  properties: {
+                    photo: { type: 'string', format: 'binary' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '201': { description: 'Upload successful' },
+            '400': { description: 'File is not a JPEG or PNG, or is larger than 15MB' },
+          },
+        },
+      },
     },
   }
 }

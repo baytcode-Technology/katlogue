@@ -13,6 +13,7 @@ import {
   toPublicPaymentMethods,
 } from '../../payments/lib/payment-config.js'
 import { assertPaymentProofUrlForStore } from '../../payments/lib/payment-proof-url.js'
+import { assertCustomerPhotoUrlForStore } from '../../uploads/lib/customer-photo-url.js'
 import { createRazorpayOrder } from '../../payments/services/razorpay.service.js'
 import {
   adjustProductStock,
@@ -155,7 +156,53 @@ function buildLineItems(
   return lines
 }
 
-function buildItemSnapshot(product: Product, variant: ProductVariant | null): Record<string, unknown> {
+function assertLineCustomerPhotos(
+  storeId: number,
+  line: LineItem,
+  mode: 'storefront' | 'chat'
+): void {
+  const perUnit = line.product.customer_photo_count ?? 0
+  if (perUnit <= 0) return
+
+  if (mode === 'chat') {
+    throw new AppError(
+      400,
+      `${line.product.name} must be ordered on the website so the photos can be added.`,
+      'CUSTOMER_PHOTOS_REQUIRED'
+    )
+  }
+
+  const needed = perUnit * line.input.quantity
+  const urls = line.input.customer_photo_urls ?? []
+  if (urls.length !== needed) {
+    throw new AppError(
+      400,
+      `${line.product.name} needs ${needed} photo${needed === 1 ? '' : 's'}.`,
+      'CUSTOMER_PHOTOS_REQUIRED'
+    )
+  }
+
+  const seen = new Set<string>()
+  for (const url of urls) {
+    if (seen.has(url)) {
+      throw new AppError(
+        400,
+        `Each photo for ${line.product.name} must be a different file.`,
+        'CUSTOMER_PHOTOS_REQUIRED'
+      )
+    }
+    seen.add(url)
+    assertCustomerPhotoUrlForStore(url, storeId)
+  }
+}
+
+function buildItemSnapshot(
+  product: Product,
+  variant: ProductVariant | null,
+  item: { customer_photo_urls?: string[]; customer_note?: string }
+): Record<string, unknown> {
+  const perUnit = product.customer_photo_count ?? 0
+  const note = item.customer_note?.trim() ?? ''
   return {
     product: {
       id: product.id,
@@ -178,6 +225,10 @@ function buildItemSnapshot(product: Product, variant: ProductVariant | null): Re
           image_url: variant.image_url,
         }
       : null,
+    ...(perUnit > 0 && item.customer_photo_urls?.length
+      ? { customer_photos: item.customer_photo_urls }
+      : {}),
+    ...(perUnit > 0 && note ? { customer_note: note } : {}),
   }
 }
 
@@ -301,6 +352,13 @@ export async function createOrder(
     variantById,
     offline
   )
+  const photoMode =
+    input.source === 'storefront' ? 'storefront' : input.chat_checkout ? 'chat' : null
+  if (photoMode) {
+    for (const line of lines) {
+      assertLineCustomerPhotos(storeId, line, photoMode)
+    }
+  }
   const subtotal = lines.reduce((sum, line) => sum + line.line_total, 0)
   const total = subtotal
 
@@ -373,7 +431,7 @@ export async function createOrder(
         variant_id: line.variant?.id ?? null,
         quantity: line.input.quantity,
         unit_price: line.unit_price,
-        snapshot: buildItemSnapshot(line.product, line.variant),
+        snapshot: buildItemSnapshot(line.product, line.variant, line.input),
       }))
     )
 

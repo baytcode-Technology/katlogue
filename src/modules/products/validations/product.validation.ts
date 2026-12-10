@@ -48,6 +48,7 @@ export const createProductSchema = z.object({
   is_active: z.boolean().optional(),
   sort_order: z.coerce.number().int().default(0),
   metadata: z.record(z.string(), z.unknown()).default({}),
+  customer_photo_count: z.coerce.number().int().min(0).max(6).default(0),
   delivery_business_days: z.coerce.number().int().min(1).max(90).nullable().optional(),
   restock_note: z.union([z.string().trim().max(500), z.null()]).optional(),
   variants: z.array(createProductVariantSchema).default([]),
@@ -91,6 +92,7 @@ export const updateProductSchema = z
     is_active: z.boolean().optional(),
     sort_order: z.coerce.number().int().optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
+    customer_photo_count: z.coerce.number().int().min(0).max(6).optional(),
     delivery_business_days: z.union([z.coerce.number().int().min(1).max(90), z.null()]).optional(),
     restock_note: z.union([z.string().trim().max(500), z.null()]).optional(),
   })

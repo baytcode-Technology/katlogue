@@ -101,6 +101,14 @@ function productUrl(store: Store, product: Product, variantId: number | null): s
   )
 }
 
+function requiresCustomerPhotos(product: Product): boolean {
+  return (product.customer_photo_count ?? 0) > 0
+}
+
+function frameWebsiteMessage(url: string): string {
+  return `Add your photos and pay here:\n${url}`
+}
+
 function choiceMessage(title: string): string {
   return `${title} book cheyyano sir?\nWebsite link venam engil "website" type cheyyu. WhatsApp il pay cheyyan "pay here" paranju kodukku.`
 }
@@ -278,6 +286,15 @@ async function beginCheckout(input: {
     created_at: new Date().toISOString(),
   }
   const url = productUrl(input.store, product, variant?.id ?? null)
+  if (requiresCustomerPhotos(product)) {
+    await payOnWebsite({
+      store: input.store,
+      conversation: input.conversation,
+      url,
+      message: frameWebsiteMessage(url),
+    })
+    return true
+  }
   if (checkoutChoice(input.text) === 'website') {
     await payOnWebsite({ store: input.store, conversation: input.conversation, url })
     return true
@@ -363,6 +380,16 @@ async function continueVariant(input: {
     variant_id: matched.id,
     title: `${product.name} — ${matched.name}`,
   }
+  if (requiresCustomerPhotos(product)) {
+    const url = productUrl(input.store, product, matched.id)
+    await payOnWebsite({
+      store: input.store,
+      conversation: input.conversation,
+      url,
+      message: frameWebsiteMessage(url),
+    })
+    return true
+  }
   await save(input.store.id, input.conversation.id, checkout)
   await reply({
     storeId: input.store.id,
@@ -377,13 +404,14 @@ async function payOnWebsite(input: {
   store: Store
   conversation: WhatsAppConversation
   url: string
+  message?: string
 }): Promise<void> {
   await clear(input.store.id, input.conversation.id)
   await reply({
     storeId: input.store.id,
     conversationId: input.conversation.id,
     to: input.conversation.customer_wa_number,
-    message: `Buy it here:\n${input.url}`,
+    message: input.message ?? `Buy it here:\n${input.url}`,
   })
 }
 
@@ -553,6 +581,16 @@ export async function handleWhatsAppCheckoutText(input: {
     return true
   }
 
+  if (requiresCustomerPhotos(offer.product)) {
+    await payOnWebsite({
+      store: input.store,
+      conversation: input.conversation,
+      url: offer.url,
+      message: frameWebsiteMessage(offer.url),
+    })
+    return true
+  }
+
   if (checkout.status === 'choosing') {
     const choice = checkoutChoice(input.text)
     if (choice === 'website') {
@@ -637,9 +675,19 @@ export async function handleWhatsAppCheckoutImage(input: {
     await clear(store.id, conversation.id)
     return
   }
-  if (checkout.status !== 'awaiting_proof') return
 
   const offer = await loadOffer(store, checkout)
+  if (offer && requiresCustomerPhotos(offer.product)) {
+    await clear(store.id, conversation.id)
+    await reply({
+      storeId: store.id,
+      conversationId: conversation.id,
+      to: conversation.customer_wa_number,
+      message: frameWebsiteMessage(offer.url),
+    })
+    return
+  }
+  if (checkout.status !== 'awaiting_proof') return
   if (!offer || !checkout.address) {
     await clear(store.id, conversation.id)
     await reply({
@@ -716,6 +764,7 @@ export async function handleWhatsAppCheckoutImage(input: {
         shipping_address: checkout.address,
         conversation_id: conversation.id,
         source: 'whatsapp',
+        chat_checkout: true,
       })
       orderNumber = order.order.order_number
       placed = true

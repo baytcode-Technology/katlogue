@@ -26,6 +26,7 @@ import {
   formatShopCategories,
   MIN_MATCH_SCORE,
   pickBestVariant,
+  sellableCatalogMatch,
   toMatch,
 } from '../services/catalog-search.service.js'
 import type { CatalogMatch } from '../services/catalog-search.service.js'
@@ -808,6 +809,33 @@ test('asked size is out but another sells: offer it and name the missing size', 
   assert.equal(offer.matches[0].inStock, true)
   assert.match(offer.matches[0].url, /2/)
   assert.equal(offer.soldOutOption, 'Size L')
+})
+
+test('catalog card drops a sold-out product and hides sold-out options', () => {
+  const soldOut = stockProduct({ id: 3, name: 'Sold Out Shirt', stock_qty: 0, mark_as_sold: true })
+  const mixed = stockProduct({ id: 4, name: 'Striped Shirt' })
+  const variants = [
+    stockVariant(1, 'S / White', { stock_qty: 0, mark_as_sold: true }),
+    stockVariant(2, 'M / Blue', { stock_qty: 4 }),
+  ]
+  const gone = sellableCatalogMatch(
+    'shrox',
+    toMatch('shrox', soldOut, null, 90, [], 'Shirt')
+  )
+  assert.equal(gone, null)
+
+  const picked = pickBestVariant(mixed, variants, { query: 'shirt', size: 'S' })
+  const card = sellableCatalogMatch(
+    'shrox',
+    toMatch('shrox', mixed, picked, 90, variants, 'Shirt')
+  )
+  assert.equal(card?.inStock, true)
+  assert.equal(card?.variant?.id, 2)
+  assert.deepEqual(
+    card?.activeVariants?.map((variant) => variant.id),
+    [2]
+  )
+  assert.equal(card?.variantBoard?.variants.some((row) => row.inStock === false), false)
 })
 
 test('every tracked variant at 0 is still honestly sold out', () => {

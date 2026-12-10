@@ -50,6 +50,32 @@ export const paymentProofUpload = multer({
   },
 }).single('image')
 
+const CUSTOMER_PHOTO_MIME = new Set(['image/jpeg', 'image/jpg', 'image/png'])
+const CUSTOMER_PHOTO_EXT = new Set(['.jpg', '.jpeg', '.png'])
+
+function isCustomerPhoto(file: Express.Multer.File): boolean {
+  const mime = (file.mimetype || '').toLowerCase()
+  if (CUSTOMER_PHOTO_MIME.has(mime)) return true
+  if (mime && mime !== 'application/octet-stream') return false
+  const name = (file.originalname || '').toLowerCase()
+  const dot = name.lastIndexOf('.')
+  if (dot === -1) return false
+  return CUSTOMER_PHOTO_EXT.has(name.slice(dot))
+}
+
+/** Original JPEG or PNG for print. Field name is `photo`. */
+export const customerPhotoUpload = multer({
+  storage,
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (!isCustomerPhoto(file)) {
+      cb(new Error('Only JPEG and PNG images are allowed'))
+      return
+    }
+    cb(null, true)
+  },
+}).single('photo')
+
 const WHATSAPP_MEDIA_MIME = new Set([
   'image/jpeg',
   'image/jpg',

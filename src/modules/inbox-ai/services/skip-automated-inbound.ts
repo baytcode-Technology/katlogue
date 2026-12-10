@@ -1,4 +1,5 @@
 import { filterSessionHistory } from './conversation-history.service.js'
+import { isBareHello, trailingBareHellos } from './greeting-reply.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 
 const DISCLOSURE_PATTERN =
@@ -14,10 +15,6 @@ const STORE_URL_PATTERN = /https?:\/\/|\baishopy\.io\b/i
 const STORE_GREETING_PATTERN =
   /welcome|browse our catalog|swagatham|സ്വാഗതം|catalog ithu|our store link|what would you like to see or order|you can explore our/i
 
-const BARE_HELLO_PATTERN = /^(hi|hello|hey|hai|namaste|welcome)[\s!.?,]*$/i
-
-const REAL_ASK_PATTERN = /\b(product|order|price|size|return|shirt|pant|buy)\b/i
-
 function storeAlreadyGreeted(recentMessages: ConversationHistoryLine[]): boolean {
   return filterSessionHistory(recentMessages).some(
     (line) => line.role === 'store' && STORE_GREETING_PATTERN.test(line.text)
@@ -25,8 +22,8 @@ function storeAlreadyGreeted(recentMessages: ConversationHistoryLine[]): boolean
 }
 
 /**
- * True when this inbound text is another bot, a channel post, or a second hello
- * in the current 4-hour visit. A hello after that visit is a new customer message.
+ * True for another bot, a channel post, or a third bare hello in a row.
+ * A person who says hi again after a real question is not skipped.
  */
 export function shouldSkipAutomatedInbound(
   text: string,
@@ -37,12 +34,8 @@ export function shouldSkipAutomatedInbound(
   if (DISCLOSURE_PATTERN.test(trimmed)) return true
   if (CHANNEL_PATTERN.test(trimmed)) return true
   if (SHOP_WELCOME_PHRASE.test(trimmed) && STORE_URL_PATTERN.test(trimmed)) return true
-  if (
-    BARE_HELLO_PATTERN.test(trimmed) &&
-    !REAL_ASK_PATTERN.test(trimmed) &&
-    storeAlreadyGreeted(recentMessages)
-  ) {
-    return true
-  }
+  if (isBareHello(trimmed) && trailingBareHellos(recentMessages) >= 2) return true
   return false
 }
+
+export { storeAlreadyGreeted }

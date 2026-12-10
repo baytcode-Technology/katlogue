@@ -52,4 +52,6 @@ export const orderItemSchema = z.object({
   product_id: entityId('Invalid product id'),
   quantity: z.coerce.number().int().min(1, 'Quantity must be at least 1'),
   variant_id: optionalEntityId('Invalid variant id'),
+  customer_photo_urls: z.array(z.string().trim().max(2000)).max(300).optional(),
+  customer_note: optionalTrimmedString(500),
 })

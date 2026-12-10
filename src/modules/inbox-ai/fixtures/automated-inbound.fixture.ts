@@ -4,7 +4,8 @@
  */
 import assert from 'node:assert/strict'
 import { SESSION_MAX_AGE_MS } from '../services/conversation-history.service.js'
-import { shouldSkipAutomatedInbound } from '../services/skip-automated-inbound.js'
+import { cannedGreetingText, classifyBareHello } from '../services/greeting-reply.js'
+import { shouldSkipAutomatedInbound, storeAlreadyGreeted } from '../services/skip-automated-inbound.js'
 
 function isoAge(msAgo: number): string {
   return new Date(Date.now() - msAgo).toISOString()
@@ -53,20 +54,61 @@ test('first Hai with no store greeting is not skipped', () => {
   assert.equal(shouldSkipAutomatedInbound('Hai', []), false)
 })
 
-test('Hai after a store welcome is skipped', () => {
-  assert.equal(
-    shouldSkipAutomatedInbound('Hai', [{ role: 'store', text: STORE_WELCOME }]),
-    true
-  )
+test('Hai after a store welcome is not skipped', () => {
+  const lines = [{ role: 'store' as const, text: STORE_WELCOME }]
+  assert.equal(shouldSkipAutomatedInbound('Hai', lines), false)
+  assert.equal(classifyBareHello('Hai', lines, storeAlreadyGreeted(lines)), 'short')
 })
 
-test('Hai one minute after a store welcome is skipped', () => {
+test('Hai one minute after a store welcome is not skipped', () => {
   assert.equal(
     shouldSkipAutomatedInbound('Hai', [
       { role: 'store', text: STORE_WELCOME, at: isoAge(60_000) },
     ]),
-    true
+    false
   )
+})
+
+test('a third Hai in a row is skipped', () => {
+  const lines = [
+    { role: 'customer' as const, text: 'Hai' },
+    { role: 'store' as const, text: STORE_WELCOME },
+    { role: 'customer' as const, text: 'Hi' },
+    { role: 'store' as const, text: 'Hi sir, what do you need?' },
+  ]
+  assert.equal(shouldSkipAutomatedInbound('Hello', lines), true)
+  assert.equal(classifyBareHello('Hello', lines, true), null)
+})
+
+test('Hai after a real question is a short greeting', () => {
+  const lines = [
+    { role: 'customer' as const, text: 'Hai' },
+    { role: 'store' as const, text: STORE_WELCOME },
+    { role: 'customer' as const, text: 'do you have shirts' },
+    { role: 'store' as const, text: 'Yes sir, ithu nokku.' },
+  ]
+  assert.equal(shouldSkipAutomatedInbound('Hi', lines), false)
+  assert.equal(classifyBareHello('Hi', lines, storeAlreadyGreeted(lines)), 'short')
+})
+
+test('the first Hai is a catalog welcome and a later one has no link', () => {
+  assert.equal(classifyBareHello('Hai', [], false), 'welcome')
+  const welcome = cannedGreetingText({
+    kind: 'welcome',
+    customerText: 'Hai',
+    homeUrl: 'https://shrox.aishopy.io',
+    departments: ['Shirt', 'Pants'],
+  })
+  assert.match(welcome, /shrox\.aishopy\.io/)
+  assert.match(welcome, /Shirt/)
+  const again = cannedGreetingText({
+    kind: 'short',
+    customerText: 'Hai',
+    homeUrl: 'https://shrox.aishopy.io',
+    departments: ['Shirt'],
+  })
+  assert.equal(again, 'Hi sir, what do you need?')
+  assert.doesNotMatch(again, /aishopy\.io/)
 })
 
 test('Hai after a store welcome from a previous visit is not skipped', () => {

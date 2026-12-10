@@ -557,6 +557,24 @@ export function matchWithVariant(
   }
 }
 
+/**
+ * Drop a product that cannot be bought. If the best-scoring variant is sold out
+ * but another option sells, the card and its option list use only that option.
+ */
+export function sellableCatalogMatch(storeSlug: string, match: CatalogMatch): CatalogMatch | null {
+  const shown = withSellableVariant(storeSlug, match)
+  if (shown.inStock === false) return null
+  const variants = shown.activeVariants ?? []
+  const selling = variants.filter((variant) => isVariantSellable(shown.product, variant))
+  if (variants.length > 0 && selling.length === 0) return null
+  if (selling.length === variants.length) return shown
+  return {
+    ...shown,
+    activeVariants: selling,
+    variantBoard: buildVariantBoard(shown.product, selling),
+  }
+}
+
 /** Swap a sold-out variant for one that sells, keeping score and link honest. */
 export function withSellableVariant(storeSlug: string, match: CatalogMatch): CatalogMatch {
   if (match.inStock !== false || !match.sellableVariant) return match
@@ -599,23 +617,29 @@ function searchProducts(
       const total = productScore + variantScore
       return { product, variant, total }
     })
-    .filter((row): row is { product: Product; variant: ProductVariant | null; total: number } =>
-      row !== null && row.total > 0
-    )
+    .filter((row): row is { product: Product; variant: ProductVariant | null; total: number } => {
+      if (row === null || row.total <= 0) return false
+      const variants = variantMap.get(row.product.id) ?? []
+      return isProductSellable(row.product, variants)
+    })
     .sort((a, b) => b.total - a.total)
     .slice(0, MAX_RESULTS)
 
-  return scored.map(({ product, variant, total }) =>
-    toMatch(
+  return scored.flatMap(({ product, variant, total }) => {
+    const match = sellableCatalogMatch(
       storeSlug,
-      product,
-      variant,
-      total,
-      variantMap.get(product.id) ?? [],
-      product.category_id != null ? categoryNamesById?.get(product.category_id) ?? null : null,
-      origin
+      toMatch(
+        storeSlug,
+        product,
+        variant,
+        total,
+        variantMap.get(product.id) ?? [],
+        product.category_id != null ? categoryNamesById?.get(product.category_id) ?? null : null,
+        origin
+      )
     )
-  )
+    return match ? [match] : []
+  })
 }
 
 export async function searchCatalog(
@@ -657,20 +681,24 @@ export async function searchCatalog(
         row !== null
       )
     return all
-      .filter((row) => row.total > 0)
+      .filter((row) => row.total > 0 && isProductSellable(row.product, variantMap.get(row.product.id) ?? []))
       .sort((a, b) => b.total - a.total)
       .slice(0, MAX_RESULTS)
-      .map(({ product, variant, total }) =>
-        toMatch(
+      .flatMap(({ product, variant, total }) => {
+        const match = sellableCatalogMatch(
           storeSlug,
-          product,
-          variant,
-          total,
-          variantMap.get(product.id) ?? [],
-          product.category_id != null ? categoryNamesById.get(product.category_id) ?? null : null,
-          origin
+          toMatch(
+            storeSlug,
+            product,
+            variant,
+            total,
+            variantMap.get(product.id) ?? [],
+            product.category_id != null ? categoryNamesById.get(product.category_id) ?? null : null,
+            origin
+          )
         )
-      )
+        return match ? [match] : []
+      })
   }
 
   return searchProducts(products, variantMap, storeSlug, normalized, categoryNamesById, origin)
@@ -714,13 +742,20 @@ export async function findBySku(
     const variants = variantMap.get(product.id) ?? []
     if (product.sku?.trim().toLowerCase() === normalized) {
       const variant = pickBestVariant(product, variants, { query: '' })
-      return toMatch(storeSlug, product, variant, 100, variants, null, origin)
+      return sellableCatalogMatch(
+        storeSlug,
+        toMatch(storeSlug, product, variant, 100, variants, null, origin)
+      )
     }
     const variant = variants.find(
       (v) => v.is_active && v.sku?.trim().toLowerCase() === normalized
     )
     if (variant) {
-      return toMatch(storeSlug, product, variant, 100, variants, null, origin)
+      if (!isVariantSellable(product, variant)) continue
+      return sellableCatalogMatch(
+        storeSlug,
+        toMatch(storeSlug, product, variant, 100, variants, null, origin)
+      )
     }
   }
 
@@ -748,11 +783,16 @@ export async function findByCategoryName(
   const variantMap = await findVariantsByProductIds(inCategory.map((p) => p.id))
 
   return inCategory
+    .filter((product) => isProductSellable(product, variantMap.get(product.id) ?? []))
     .slice(0, MAX_RESULTS)
-    .map((product, index) => {
+    .flatMap((product, index) => {
       const variants = variantMap.get(product.id) ?? []
       const variant = pickBestVariant(product, variants, { query: '' })
-      return toMatch(storeSlug, product, variant, 50 - index, variants, category.name, origin)
+      const match = sellableCatalogMatch(
+        storeSlug,
+        toMatch(storeSlug, product, variant, 50 - index, variants, category.name, origin)
+      )
+      return match ? [match] : []
     })
 }
 

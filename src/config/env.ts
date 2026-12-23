@@ -73,6 +73,13 @@ export const env = {
     KEY_SECRET: optionalEnv('PLATFORM_RAZORPAY_KEY_SECRET'),
     WEBHOOK_SECRET: optionalEnv('PLATFORM_RAZORPAY_WEBHOOK_SECRET'),
   },
+  /** Paddle keys for non-India merchant subscription billing. */
+  PADDLE: {
+    API_KEY: optionalEnv('PADDLE_API_KEY'),
+    PRICE_ID: optionalEnv('PADDLE_PRICE_ID'),
+    ENVIRONMENT: optionalEnv('PADDLE_ENVIRONMENT') === 'live' ? 'live' : 'sandbox',
+    WEBHOOK_SECRET: optionalEnv('PADDLE_WEBHOOK_SECRET'),
+  },
   /** Web Push VAPID keys (browser / PWA). Optional — Expo push unaffected when unset. */
   VAPID: {
     PUBLIC_KEY: optionalEnv('VAPID_PUBLIC_KEY'),
@@ -104,6 +111,16 @@ export function isInstagramOAuthConfigured(): boolean {
 
 export function isPlatformRazorpayConfigured(): boolean {
   return Boolean(env.PLATFORM_RAZORPAY.KEY_ID && env.PLATFORM_RAZORPAY.KEY_SECRET)
+}
+
+export function isPaddleConfigured(): boolean {
+  return Boolean(env.PADDLE.API_KEY && env.PADDLE.PRICE_ID)
+}
+
+export function paddleApiBaseUrl(): string {
+  return env.PADDLE.ENVIRONMENT === 'live'
+    ? 'https://api.paddle.com'
+    : 'https://sandbox-api.paddle.com'
 }
 
 export function isPaymentEncryptionConfigured(): boolean {

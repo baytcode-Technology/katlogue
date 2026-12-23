@@ -3,12 +3,50 @@ import * as checkoutRepository from '../repositories/subscription-checkout.repos
 import { getBusinessCheckoutAmount } from '../../../shared/lib/subscription.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import { createPlatformOrder } from './platform-razorpay.service.js'
+import { createPaddleSubscriptionTransaction } from './platform-paddle.service.js'
+import { isIndiaStore } from '../../../shared/lib/subscription.js'
 import { randomBytes } from 'crypto'
+
+function withCheckoutId(checkoutUrl: string, checkoutId: number): string {
+  const url = new URL(checkoutUrl)
+  url.searchParams.set('checkout_id', String(checkoutId))
+  return url.toString()
+}
 
 export async function createSubscriptionCheckout(ownerId: string, storeId: number) {
   const store = await storeStaffRepository.resolveOwnedStore(ownerId, storeId)
 
   const pricing = getBusinessCheckoutAmount(store)
+
+  if (!isIndiaStore(store)) {
+    const transaction = await createPaddleSubscriptionTransaction({
+      storeId: store.id,
+      ownerId,
+    })
+
+    const checkout = await checkoutRepository.insertCheckout({
+      store_id: store.id,
+      owner_id: ownerId,
+      provider: 'paddle',
+      provider_order_id: transaction.id,
+      amount: pricing.amount,
+      currency: pricing.currency,
+      plan: 'business',
+    })
+
+    return {
+      provider: 'paddle' as const,
+      checkout_id: checkout.id,
+      checkout_url: withCheckoutId(transaction.checkout_url!, checkout.id),
+      amount: pricing.minorUnits,
+      currency: pricing.currency,
+      plan: 'business' as const,
+      store_name: store.name,
+      is_trial: false,
+      regular_amount: pricing.amount,
+    }
+  }
+
   const receipt = `sub_${randomBytes(8).toString('hex')}`
 
   const razorpayOrder = await createPlatformOrder({
@@ -33,6 +71,7 @@ export async function createSubscriptionCheckout(ownerId: string, storeId: numbe
   })
 
   return {
+    provider: 'razorpay' as const,
     checkout_id: checkout.id,
     key_id: razorpayOrder.key_id,
     order_id: razorpayOrder.order_id,

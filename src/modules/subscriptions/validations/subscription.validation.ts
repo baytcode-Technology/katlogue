@@ -11,3 +11,7 @@ export const verifySubscriptionPaymentSchema = z.object({
 export const checkoutStatusQuerySchema = z.object({
   checkout_id: entityId('Invalid checkout id'),
 })
+
+export const verifyPaddleSubscriptionSchema = z.object({
+  checkout_id: entityId('Invalid checkout id'),
+})

@@ -17,6 +17,7 @@ import razorpayWebhookRoutes from './modules/payments/routes/razorpay-webhook.ro
 import {
   subscriptionRoutes,
   platformRazorpayWebhookRoutes,
+  platformPaddleWebhookRoutes,
   revenueCatWebhookRoutes,
 } from './modules/subscriptions/index.js'
 import { customerRoutes } from './modules/customers/index.js'
@@ -79,6 +80,7 @@ app.use('/webhook', metaWebhookRoutes)
 
 app.use('/api/webhooks/razorpay', razorpayWebhookRoutes)
 app.use('/api/webhooks/razorpay/platform', platformRazorpayWebhookRoutes)
+app.use('/api/webhooks/paddle/platform', platformPaddleWebhookRoutes)
 
 app.use(express.json())
 

@@ -52,6 +52,7 @@ export type Store = {
   subscription_plan: 'starter' | 'business' | 'enterprise'
   subscription_expires_at: string | null
   subscription_trial_used_at?: string | null
+  paddle_subscription_id?: string | null
   product_count: number
   order_count: number
   created_at: string

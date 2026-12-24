@@ -1,1 +1,6 @@
-export { subscriptionRoutes, platformRazorpayWebhookRoutes, revenueCatWebhookRoutes } from './routes/subscription.routes.js'
+export {
+  subscriptionRoutes,
+  platformRazorpayWebhookRoutes,
+  platformPaddleWebhookRoutes,
+  revenueCatWebhookRoutes,
+} from './routes/subscription.routes.js'

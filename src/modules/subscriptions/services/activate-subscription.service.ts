@@ -3,6 +3,10 @@ import * as checkoutRepository from '../repositories/subscription-checkout.repos
 import { computeBusinessExpiry } from '../../../shared/lib/subscription.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import { verifyPlatformPaymentSignature } from './platform-razorpay.service.js'
+import {
+  getPaddleTransaction,
+  isPaddleTransactionPaid,
+} from './platform-paddle.service.js'
 
 export async function activateSubscriptionFromCheckout(input: {
   checkoutId: number
@@ -47,6 +51,96 @@ export async function activateSubscriptionFromCheckout(input: {
 
   const updatedStore = await storeRepository.activateBusinessSubscription(checkout.store_id, expiresAt)
   return { store: updatedStore }
+}
+
+async function rememberPaddleSubscription(storeId: number, subscriptionId: string | null) {
+  if (!subscriptionId) return
+  await storeRepository.setPaddleSubscriptionId(storeId, subscriptionId)
+}
+
+export async function verifyAndActivatePaddleSubscription(input: {
+  ownerId: string
+  checkoutId: number
+}) {
+  const checkout = await checkoutRepository.findCheckoutById(input.checkoutId)
+  if (!checkout) {
+    throw new AppError(404, 'Subscription checkout not found', 'CHECKOUT_NOT_FOUND')
+  }
+
+  if (checkout.owner_id !== input.ownerId) {
+    throw new AppError(403, 'You do not have access to this checkout', 'FORBIDDEN')
+  }
+
+  if (checkout.provider !== 'paddle') {
+    throw new AppError(400, 'Checkout is not a Paddle checkout', 'INVALID_CHECKOUT')
+  }
+
+  const transaction = await getPaddleTransaction(checkout.provider_order_id)
+  if (transaction.id !== checkout.provider_order_id) {
+    throw new AppError(400, 'Paddle transaction does not match checkout', 'INVALID_CHECKOUT')
+  }
+
+  const customStoreId = transaction.custom_data?.store_id
+  if (customStoreId != null && String(customStoreId) !== String(checkout.store_id)) {
+    throw new AppError(400, 'Paddle transaction does not match checkout', 'INVALID_CHECKOUT')
+  }
+
+  if (!isPaddleTransactionPaid(transaction.status)) {
+    throw new AppError(400, 'Paddle payment is not completed yet', 'PAYMENT_NOT_COMPLETED')
+  }
+
+  const result = await activateSubscriptionFromCheckout({
+    checkoutId: checkout.id,
+    providerPaymentId: transaction.id,
+  })
+  await rememberPaddleSubscription(checkout.store_id, transaction.subscription_id)
+  return result
+}
+
+export async function activatePaddleTransaction(transactionId: string): Promise<void> {
+  const transaction = await getPaddleTransaction(transactionId)
+  if (!isPaddleTransactionPaid(transaction.status)) return
+
+  const checkout = await checkoutRepository.findCheckoutByProviderOrderId(transaction.id)
+  if (checkout) {
+    await activateSubscriptionFromCheckout({
+      checkoutId: checkout.id,
+      providerPaymentId: transaction.id,
+    })
+    await rememberPaddleSubscription(checkout.store_id, transaction.subscription_id)
+    return
+  }
+
+  if (!transaction.subscription_id) return
+
+  const store = await storeRepository.findStoreByPaddleSubscriptionId(transaction.subscription_id)
+  if (!store) return
+
+  const expiresAt = computeBusinessExpiry(store.subscription_expires_at)
+  let renewal
+  try {
+    renewal = await checkoutRepository.insertCheckout({
+      store_id: store.id,
+      owner_id: store.owner_id,
+      provider: 'paddle',
+      provider_order_id: transaction.id,
+      amount: 20,
+      currency: 'USD',
+      plan: 'business',
+    })
+  } catch {
+    const raced = await checkoutRepository.findCheckoutByProviderOrderId(transaction.id)
+    if (raced?.status === 'paid') return
+    throw new AppError(400, 'Could not record Paddle renewal', 'SUBSCRIPTION_CHECKOUT_CREATE_FAILED')
+  }
+
+  await checkoutRepository.updateCheckout(renewal.id, {
+    status: 'paid',
+    provider_payment_id: transaction.id,
+    paid_at: new Date().toISOString(),
+    period_expires_at: expiresAt,
+  })
+  await storeRepository.activateBusinessSubscription(store.id, expiresAt)
 }
 
 export async function activateSubscriptionByProviderOrderId(input: {

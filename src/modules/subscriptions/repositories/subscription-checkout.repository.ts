@@ -12,7 +12,7 @@ export async function insertCheckout(row: InsertSubscriptionCheckoutRow): Promis
     .insert({
       store_id: row.store_id,
       owner_id: row.owner_id,
-      provider: 'razorpay',
+      provider: row.provider ?? 'razorpay',
       provider_order_id: row.provider_order_id,
       amount: row.amount,
       currency: row.currency,

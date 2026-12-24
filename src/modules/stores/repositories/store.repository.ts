@@ -449,6 +449,39 @@ export async function startBusinessTrial(storeId: number, expiresAt: string): Pr
   return (data as Store) ?? null
 }
 
+export async function setPaddleSubscriptionId(
+  storeId: number,
+  paddleSubscriptionId: string
+): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from('stores')
+    .update({
+      paddle_subscription_id: paddleSubscriptionId,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', storeId)
+
+  if (error) {
+    throw new AppError(400, error.message, 'STORE_UPDATE_FAILED')
+  }
+}
+
+export async function findStoreByPaddleSubscriptionId(
+  paddleSubscriptionId: string
+): Promise<Store | null> {
+  const { data, error } = await supabaseAdmin
+    .from('stores')
+    .select('*')
+    .eq('paddle_subscription_id', paddleSubscriptionId)
+    .maybeSingle()
+
+  if (error) {
+    throw new AppError(400, error.message, 'STORE_LOOKUP_FAILED')
+  }
+
+  return (data as Store) ?? null
+}
+
 export async function activateBusinessSubscription(
   storeId: number,
   expiresAt: string

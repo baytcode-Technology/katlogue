@@ -19,6 +19,7 @@ export type SubscriptionCheckout = {
 export type InsertSubscriptionCheckoutRow = {
   store_id: number
   owner_id: string
+  provider?: string
   provider_order_id: string
   amount: number
   currency: string

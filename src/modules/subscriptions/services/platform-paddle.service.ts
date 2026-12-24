@@ -85,9 +85,6 @@ export async function createPaddleSubscriptionTransaction(input: {
         store_id: String(input.storeId),
         owner_id: input.ownerId,
       },
-      checkout: {
-        url: `${env.WEB_APP_URL.replace(/\/$/, '')}/paddle-pay`,
-      },
     }),
   })
 

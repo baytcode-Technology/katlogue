@@ -22,6 +22,8 @@ import { markOrderViewed } from '../controllers/mark-order-viewed.controller.js'
 
 import { updateOrder } from '../controllers/update-order.controller.js'
 
+import { updateOrderItems } from '../controllers/update-order-items.controller.js'
+
 import {
 
   listOrdersQuerySchema,
@@ -37,6 +39,8 @@ import {
   orderIdParamSchema,
 
   updateOrderSchema,
+
+  updateOrderItemsSchema,
 
 } from '../validations/update-order.validation.js'
 
@@ -75,6 +79,20 @@ router.patch(
   requireAuth,
 
   markOrderViewed
+
+)
+
+router.patch(
+
+  '/:orderId/items',
+
+  validateParams(orderIdParamSchema),
+
+  validateBody(updateOrderItemsSchema),
+
+  requireAuth,
+
+  updateOrderItems
 
 )
 

@@ -139,6 +139,19 @@ export const shopPoliciesSchema = z.object({
   pickup_note: optionalNote,
   courier_tracking: z.boolean().optional(),
   customer_whatsapp: optionalCustomerWhatsapp,
+  dine_in_enabled: z.boolean().optional(),
+  dine_in_note: optionalNote,
+  pickup_enabled: z.boolean().optional(),
+  local_delivery_enabled: z.boolean().optional(),
+  store_lat: z.union([z.coerce.number().min(-90).max(90), z.null()]).optional().nullable(),
+  store_lng: z.union([z.coerce.number().min(-180).max(180), z.null()]).optional().nullable(),
+  local_delivery_radius_km: z
+    .union([z.coerce.number().positive().max(200), z.null()])
+    .optional()
+    .nullable(),
+  local_delivery_fee: optionalMoney,
+  local_free_delivery_above: optionalMoney,
+  local_delivery_note: optionalNote,
 })
 
 const optionalUrl = z

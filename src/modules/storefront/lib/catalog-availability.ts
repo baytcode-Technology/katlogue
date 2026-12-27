@@ -16,6 +16,17 @@ export function isCatalogVariantSoldOut(product: Product, variant: ProductVarian
   return variant.stock_qty < 1
 }
 
+/** Merchant Sold out toggle: simple product flag, or every active variant marked sold. */
+export function isCatalogProductMarkedSoldOut(
+  product: Product,
+  variants: ProductVariant[],
+): boolean {
+  if (variants.length > 0) {
+    return variants.every((variant) => variant.mark_as_sold === true)
+  }
+  return product.mark_as_sold === true
+}
+
 export function isCatalogProductSellable(product: Product): boolean {
   return !isCatalogProductSoldOut(product)
 }

@@ -28,6 +28,9 @@ export type InsertOrderRow = {
   notes?: string | null
   checkout_token?: string | null
   promised_by?: string | null
+  fulfillment_type?: string | null
+  table_id?: number | null
+  shipping_method?: string | null
 }
 
 
@@ -101,15 +104,11 @@ export async function insertOrder(row: InsertOrderRow): Promise<Order> {
     .from('orders')
 
     .insert({
-
       ...row,
-
       discount_amount: row.discount_amount,
-
       shipping_fee: row.shipping_fee,
-
       tax_amount: row.tax_amount,
-
+      ...(row.fulfillment_type ? {} : { fulfillment_type: undefined, table_id: undefined }),
     })
 
     .select()
@@ -297,6 +296,12 @@ export async function updateOrder(orderId: number, patch: UpdateOrderInput): Pro
   if (patch.courier_name !== undefined) row.courier_name = patch.courier_name
   if (patch.tracking_url !== undefined) row.tracking_url = patch.tracking_url
   if (patch.tracking_number !== undefined) row.tracking_number = patch.tracking_number
+  if (patch.fulfillment_type !== undefined) row.fulfillment_type = patch.fulfillment_type
+  if (patch.table_id !== undefined) row.table_id = patch.table_id
+  if (patch.shipping_address !== undefined) row.shipping_address = patch.shipping_address
+  if (patch.subtotal !== undefined) row.subtotal = patch.subtotal
+  if (patch.shipping_fee !== undefined) row.shipping_fee = patch.shipping_fee
+  if (patch.total !== undefined) row.total = patch.total
 
 
 
@@ -356,6 +361,82 @@ export async function findOrderItemsByOrderIds(orderIds: number[]): Promise<Orde
 
 }
 
+export async function findOpenDineInOrders(
+  storeId: number
+): Promise<Array<Pick<Order, 'id' | 'table_id'>>> {
+  const { data, error } = await supabaseAdmin
+    .from('orders')
+    .select('id, table_id')
+    .eq('store_id', storeId)
+    .eq('fulfillment_type', 'dine_in')
+    .not('table_id', 'is', null)
+    .not('order_status', 'in', '("completed","cancelled")')
+
+  if (error) {
+    throw new AppError(400, error.message, 'ORDER_LOOKUP_FAILED')
+  }
+
+  return (data ?? []) as Array<Pick<Order, 'id' | 'table_id'>>
+}
+
+export async function findOpenDineInOrderByTableNumber(
+  storeId: number,
+  tableNumber: string
+): Promise<Order | null> {
+  const { data, error } = await supabaseAdmin
+    .from('orders')
+    .select('*')
+    .eq('store_id', storeId)
+    .eq('fulfillment_type', 'dine_in')
+    .is('table_id', null)
+    .not('order_status', 'in', '("completed","cancelled")')
+    .order('created_at', { ascending: false })
+
+  if (error) {
+    throw new AppError(400, error.message, 'ORDER_LOOKUP_FAILED')
+  }
+
+  const wanted = tableNumber.trim().toLowerCase()
+  return (
+    ((data ?? []) as Order[]).find((order) => {
+      const address =
+        order.shipping_address && typeof order.shipping_address === 'object'
+          ? (order.shipping_address as Record<string, unknown>)
+          : {}
+      return typeof address.table_number === 'string' && address.table_number.trim().toLowerCase() === wanted
+    }) ?? null
+  )
+}
+
+export async function findOpenDineInOrder(
+  storeId: number,
+  tableId: number
+): Promise<Order | null> {
+  const { data, error } = await supabaseAdmin
+    .from('orders')
+    .select('*')
+    .eq('store_id', storeId)
+    .eq('table_id', tableId)
+    .eq('fulfillment_type', 'dine_in')
+    .not('order_status', 'in', '("completed","cancelled")')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  if (error) {
+    throw new AppError(400, error.message, 'ORDER_LOOKUP_FAILED')
+  }
+
+  return (data as Order | null) ?? null
+}
+
+export async function deleteOrderItems(orderId: number): Promise<void> {
+  const { error } = await supabaseAdmin.from('order_items').delete().eq('order_id', orderId)
+  if (error) {
+    throw new AppError(400, error.message, 'ORDER_ITEMS_DELETE_FAILED')
+  }
+}
+
 export async function findPaymentByOrderId(orderId: number): Promise<Payment | null> {
   const { data, error } = await supabaseAdmin
     .from('payments')
@@ -395,6 +476,7 @@ export async function updatePayment(
     provider_order_id: string | null
     provider_payment_id: string | null
     paid_at: string | null
+    amount: number
   }>
 ): Promise<Payment> {
   const row: Record<string, unknown> = {}
@@ -402,6 +484,7 @@ export async function updatePayment(
   if (patch.provider_order_id !== undefined) row.provider_order_id = patch.provider_order_id
   if (patch.provider_payment_id !== undefined) row.provider_payment_id = patch.provider_payment_id
   if (patch.paid_at !== undefined) row.paid_at = patch.paid_at
+  if (patch.amount !== undefined) row.amount = patch.amount
 
   const { data, error } = await supabaseAdmin
     .from('payments')

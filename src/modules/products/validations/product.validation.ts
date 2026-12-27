@@ -103,6 +103,12 @@ export const updateProductSchema = z
 export type UpdateProductBody = z.infer<typeof updateProductSchema>
 export type ProductIdParam = z.infer<typeof productIdParamSchema>
 
+export const setProductSoldOutSchema = z.object({
+  sold: z.boolean(),
+})
+
+export type SetProductSoldOutBody = z.infer<typeof setProductSoldOutSchema>
+
 export const productVariantParamsSchema = z.object({
   productId: entityId('Invalid product id'),
   variantId: entityId('Invalid variant id'),

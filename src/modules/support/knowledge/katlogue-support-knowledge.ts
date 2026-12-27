@@ -125,12 +125,12 @@ Only for products **without variants** (or per-variant on variant edit).
 
 **Product level** (product detail → **Inventory options**):
 - **Mark as sold** — Shows as sold with 0 stock. Offline/POS orders still allowed.
-- **Mark as non-inventory** — Unlimited orders; stock is NOT reduced on checkout.
+- **Track inventory** — When on, stock is reduced on checkout. When off, orders are unlimited.
 - These two are mutually exclusive (turning one on turns the other off).
 
 **Variant level** (product detail → expand **Variants** → pencil on a variant → **Variant inventory**):
 - **Mark as sold** — This variant only — 0 stock; offline orders still allowed.
-- **Mark as non-inventory** — This variant only — unlimited orders, no stock updates.
+- **Track inventory** — This variant only — when on, stock is reduced on checkout.
 
 **When to use:**
 - Sold out = you want to show "sold" but may still sell in person (POS).

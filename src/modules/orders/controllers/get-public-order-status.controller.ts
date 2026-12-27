@@ -7,6 +7,13 @@ import { publicOrderStatusQuerySchema } from '../../payments/validations/payment
 
 type PublicOrderStatusQuery = z.infer<typeof publicOrderStatusQuerySchema>
 
+function snapshotName(snapshot: Record<string, unknown>, key: 'product' | 'variant'): string | null {
+  const value = snapshot[key]
+  if (!value || typeof value !== 'object') return null
+  const name = (value as { name?: unknown }).name
+  return typeof name === 'string' && name.trim() ? name : null
+}
+
 export const getPublicOrderStatus = asyncHandler(async (req: Request, res: Response) => {
   if (!req.store) {
     throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
@@ -23,6 +30,18 @@ export const getPublicOrderStatus = asyncHandler(async (req: Request, res: Respo
     throw new AppError(404, 'Order not found', 'ORDER_NOT_FOUND')
   }
 
+  const [items, payment] = await Promise.all([
+    orderRepository.findOrderItemsByOrderIds([order.id]),
+    orderRepository.findPaymentByOrderId(order.id),
+  ])
+
+  const shippingAddress =
+    order.shipping_address && typeof order.shipping_address === 'object'
+      ? (order.shipping_address as Record<string, unknown>)
+      : null
+  const tableNumber =
+    typeof shippingAddress?.table_number === 'string' ? shippingAddress.table_number.trim() : ''
+
   res.status(200).json({
     success: true,
     data: {
@@ -30,7 +49,22 @@ export const getPublicOrderStatus = asyncHandler(async (req: Request, res: Respo
       order_number: order.order_number,
       order_status: order.order_status,
       payment_status: order.payment_status,
+      payment_method: payment?.provider ?? null,
+      fulfillment_type: order.fulfillment_type ?? order.shipping_method ?? null,
+      table_number: tableNumber || null,
+      promised_by: order.promised_by ?? null,
+      tracking_number: order.tracking_number ?? null,
+      subtotal: order.subtotal,
+      shipping_fee: order.shipping_fee,
       total: order.total,
+      items: items.map((item) => ({
+        id: item.id,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+        total_price: item.total_price,
+        product_name: snapshotName(item.snapshot ?? {}, 'product') ?? 'Item',
+        variant_name: snapshotName(item.snapshot ?? {}, 'variant'),
+      })),
     },
   })
 })

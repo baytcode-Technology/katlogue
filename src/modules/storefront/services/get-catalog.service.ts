@@ -9,6 +9,7 @@ import {
   collectSubtreeCategoryIds,
 } from '../lib/build-category-tree.js'
 import {
+  isCatalogProductMarkedSoldOut,
   isCatalogProductSoldOut,
   isCatalogVariantSoldOut,
 } from '../lib/catalog-availability.js'
@@ -39,11 +40,13 @@ function toCatalogProduct(
   const allVariants = variantMap.get(product.id) ?? []
 
   if (allVariants.length > 0) {
-    const variants: CatalogVariant[] = allVariants.map((variant) => ({
-      ...variant,
-      sold_out: isCatalogVariantSoldOut(product, variant),
-    }))
-    const sold_out = variants.every((variant) => variant.sold_out)
+    const variants: CatalogVariant[] = allVariants
+      .filter((variant) => variant.mark_as_sold !== true)
+      .map((variant) => ({
+        ...variant,
+        sold_out: isCatalogVariantSoldOut(product, variant),
+      }))
+    const sold_out = variants.length === 0 || variants.every((variant) => variant.sold_out)
     return { ...product, variants, sold_out }
   }
 
@@ -65,7 +68,10 @@ async function loadCatalogProducts(products: Product[]): Promise<CatalogProduct[
   const variantMap = await variantRepository.findVariantsByProductIds(
     products.map((p) => p.id)
   )
-  return buildCatalogProducts(products, variantMap)
+  return buildCatalogProducts(products, variantMap).filter((product) => {
+    const variants = variantMap.get(product.id) ?? []
+    return !isCatalogProductMarkedSoldOut(product, variants)
+  })
 }
 
 function sortProducts(products: Product[], sort: CatalogSort): Product[] {
@@ -108,6 +114,9 @@ export async function getCatalog(
       throw new AppError(404, 'Product not found', 'PRODUCT_NOT_FOUND')
     }
     const catalogProduct = (await loadCatalogProducts([product]))[0]
+    if (!catalogProduct) {
+      throw new AppError(404, 'Product not found', 'PRODUCT_NOT_FOUND')
+    }
     return {
       categories,
       products: [catalogProduct],

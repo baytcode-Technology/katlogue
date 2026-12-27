@@ -66,6 +66,22 @@ export const optionalShippingAddressSchema = z
       (v) => (v === '' || v === null ? undefined : v),
       z.string().trim().max(100).optional()
     ),
+    landmark: z.preprocess(
+      (v) => (v === '' || v === null ? undefined : v),
+      z.string().trim().max(200).optional()
+    ),
+    lat: z.preprocess(
+      (v) => (v === '' || v === null ? undefined : v),
+      z.coerce.number().min(-90).max(90).optional()
+    ),
+    lng: z.preprocess(
+      (v) => (v === '' || v === null ? undefined : v),
+      z.coerce.number().min(-180).max(180).optional()
+    ),
+    table_number: z.preprocess(
+      (v) => (v === '' || v === null ? undefined : v),
+      z.string().trim().max(40).optional()
+    ),
   })
   .transform((addr) => {
     const street = addr.address?.trim() || addr.region?.trim()

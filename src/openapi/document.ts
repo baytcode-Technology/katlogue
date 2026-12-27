@@ -43,6 +43,7 @@ export function buildOpenApiDocument() {
       { name: 'Categories', description: 'Categories (merchant)' },
       { name: 'Uploads', description: 'File uploads (merchant)' },
       { name: 'Orders', description: 'Order management (merchant)' },
+      { name: 'Tables', description: 'Dine-in tables (merchant)' },
       { name: 'Customers', description: 'Customer records (merchant)' },
       { name: 'WhatsApp', description: 'WhatsApp Cloud API integration (merchant)' },
       { name: 'Instagram', description: 'Instagram DM integration (merchant)' },
@@ -500,6 +501,14 @@ export function buildOpenApiDocument() {
               description:
                 'Digits-only customer chat number from shop policies. Null hides the store website WhatsApp button.',
             },
+            pickup_enabled: { type: 'boolean' },
+            local_delivery_enabled: { type: 'boolean' },
+            local_delivery_radius_km: { type: 'number', nullable: true },
+            local_delivery_fee: { type: 'number', nullable: true },
+            local_free_delivery_above: { type: 'number', nullable: true },
+            local_delivery_note: { type: 'string', nullable: true },
+            store_lat: { type: 'number', nullable: true },
+            store_lng: { type: 'number', nullable: true },
           },
         },
         PublicStoreData: {
@@ -598,6 +607,14 @@ export function buildOpenApiDocument() {
             },
             notes: { type: 'string', nullable: true },
             conversation_id: { allOf: [{ $ref: '#/components/schemas/EntityId' }], nullable: true },
+            fulfillment_type: {
+              type: 'string',
+              enum: ['courier', 'local_delivery', 'pickup', 'dine_in'],
+              description:
+                'Optional. Omit to keep the current walk-in POS path. dine_in table_id is optional even when the store has active tables. courier is rejected when local delivery is on. local_delivery is rejected when courier is selected.',
+            },
+            table_id: { allOf: [{ $ref: '#/components/schemas/EntityId' }], nullable: true },
+            table_number: { type: 'string', maxLength: 40 },
           },
         },
         StorefrontCreateOrderBody: {
@@ -646,6 +663,12 @@ export function buildOpenApiDocument() {
               },
             },
             notes: { type: 'string', nullable: true },
+            fulfillment_type: {
+              type: 'string',
+              enum: ['courier', 'local_delivery', 'pickup'],
+              description:
+                'Optional. Omit or courier keeps the current full-address checkout when the store uses courier. pickup needs name and phone. local_delivery needs name, WhatsApp, landmark, and map pin, and is rejected when the store uses courier. courier is rejected when the store uses local delivery.',
+            },
           },
         },
         VerifyRazorpayPaymentBody: {
@@ -1666,6 +1689,132 @@ export function buildOpenApiDocument() {
             },
           },
           responses: { '200': { description: 'Order updated' } },
+        },
+      },
+      '/api/orders/{orderId}/items': {
+        patch: {
+          tags: ['Orders'],
+          summary: 'Edit order items',
+          description:
+            'Replace items while the order is not completed or cancelled. Recalculates totals. If a paid order total rises, payment returns to pending.',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            { name: 'orderId', in: 'path', required: true, schema: { $ref: '#/components/schemas/EntityId' } },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['store_id', 'items'],
+                  properties: {
+                    store_id: { $ref: '#/components/schemas/EntityId' },
+                    items: {
+                      type: 'array',
+                      minItems: 1,
+                      items: {
+                        type: 'object',
+                        required: ['product_id', 'quantity'],
+                        properties: {
+                          product_id: { $ref: '#/components/schemas/EntityId' },
+                          quantity: { type: 'integer', minimum: 1 },
+                          variant_id: { $ref: '#/components/schemas/EntityId' },
+                        },
+                      },
+                    },
+                    fulfillment_type: {
+                      type: 'string',
+                      enum: ['courier', 'local_delivery', 'pickup', 'dine_in'],
+                      nullable: true,
+                    },
+                    table_id: { allOf: [{ $ref: '#/components/schemas/EntityId' }], nullable: true },
+                    shipping_address: { type: 'object' },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '200': { description: 'Order items updated' } },
+        },
+      },
+      '/api/tables': {
+        get: {
+          tags: ['Tables'],
+          summary: 'List dine-in tables',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            { name: 'store_id', in: 'query', required: true, schema: { $ref: '#/components/schemas/EntityId' } },
+          ],
+          responses: { '200': { description: 'Table list' } },
+        },
+        post: {
+          tags: ['Tables'],
+          summary: 'Create a dine-in table',
+          security: [{ bearerAuth: [] }],
+          responses: {
+            '201': { description: 'Table created' },
+            '409': { description: 'Table name already used in this store (ignores letter case)' },
+          },
+        },
+      },
+      '/api/tables/bulk': {
+        post: {
+          tags: ['Tables'],
+          summary: 'Create several dine-in tables',
+          description: 'Adds every table or none. Names are unique per store, ignoring letter case.',
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['store_id', 'names'],
+                  properties: {
+                    store_id: { $ref: '#/components/schemas/EntityId' },
+                    names: {
+                      type: 'array',
+                      minItems: 1,
+                      maxItems: 100,
+                      items: { type: 'string', minLength: 1, maxLength: 40 },
+                      example: ['T1', 'T2', 'Garden 1'],
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '201': { description: 'Tables created' },
+            '409': { description: 'A name is repeated or already used in this store' },
+          },
+        },
+      },
+      '/api/tables/{tableId}': {
+        patch: {
+          tags: ['Tables'],
+          summary: 'Rename or disable a dine-in table',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            { name: 'tableId', in: 'path', required: true, schema: { $ref: '#/components/schemas/EntityId' } },
+          ],
+          responses: { '200': { description: 'Table updated' } },
+        },
+        delete: {
+          tags: ['Tables'],
+          summary: 'Delete a dine-in table',
+          description:
+            'Removes the table. Past orders keep their history and lose the table link. Refused while the table has an open dine-in order.',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            { name: 'tableId', in: 'path', required: true, schema: { $ref: '#/components/schemas/EntityId' } },
+            { name: 'store_id', in: 'query', required: true, schema: { $ref: '#/components/schemas/EntityId' } },
+          ],
+          responses: {
+            '200': { description: 'Table deleted' },
+            '409': { description: 'Table has an open dine-in order' },
+          },
         },
       },
       '/api/orders/{orderId}/viewed': {

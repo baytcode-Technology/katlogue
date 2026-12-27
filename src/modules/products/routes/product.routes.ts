@@ -4,6 +4,7 @@ import { createVariant } from '../controllers/create-variant.controller.js'
 import { deleteVariant } from '../controllers/delete-variant.controller.js'
 import { getProduct } from '../controllers/get-product.controller.js'
 import { listProducts } from '../controllers/list-products.controller.js'
+import { setProductSoldOut } from '../controllers/set-product-sold-out.controller.js'
 import { updateProduct } from '../controllers/update-product.controller.js'
 import { updateVariant } from '../controllers/update-variant.controller.js'
 import { requireAuth } from '../../../shared/middleware/auth.middleware.js'
@@ -18,6 +19,7 @@ import {
   createProductVariantSchema,
   productIdParamSchema,
   productVariantParamsSchema,
+  setProductSoldOutSchema,
   updateProductSchema,
   updateProductVariantSchema,
 } from '../validations/product.validation.js'
@@ -52,6 +54,13 @@ router.delete(
   deleteVariant
 )
 router.post('/', validateBody(createProductSchema), requireAuth, createProduct)
+router.patch(
+  '/:productId/sold-out',
+  validateParams(productIdParamSchema),
+  requireAuth,
+  validateBody(setProductSoldOutSchema),
+  setProductSoldOut
+)
 router.patch(
   '/:productId',
   validateParams(productIdParamSchema),

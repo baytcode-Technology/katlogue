@@ -32,11 +32,6 @@ export async function createVariant(
     mark_as_non_inventory?: boolean
   } = {}
 
-  if (!product.track_inventory) {
-    patch.track_inventory = true
-    patch.stock_qty = 0
-  }
-
   if (
     existingVariants.length === 0 ||
     product.mark_as_sold ||

@@ -21,6 +21,8 @@ import type { OptionalShippingAddress } from '../../../shared/validations/shippi
 
 export type PaymentMethod = 'razorpay' | 'cod' | 'upi'
 
+export type FulfillmentType = 'courier' | 'local_delivery' | 'pickup' | 'dine_in'
+
 
 
 export type OrderItemInput = {
@@ -73,6 +75,12 @@ export type CreateOrderInput = {
 
   chat_checkout?: boolean
 
+  fulfillment_type?: FulfillmentType
+
+  table_id?: number
+
+  table_number?: string
+
 }
 
 
@@ -114,6 +122,10 @@ export type Order = {
   shipping_address: OptionalShippingAddress & Record<string, unknown>
 
   shipping_method: string | null
+
+  fulfillment_type?: FulfillmentType | null
+
+  table_id?: number | null
 
   tracking_number: string | null
 
@@ -210,6 +222,18 @@ export type UpdateOrderInput = Partial<{
   tracking_url: string | null
 
   tracking_number: string | null
+
+  fulfillment_type: FulfillmentType | null
+
+  table_id: number | null
+
+  shipping_address: Record<string, unknown>
+
+  subtotal: number
+
+  shipping_fee: number
+
+  total: number
 
 }>
 

@@ -50,8 +50,19 @@ import * as orderRepository from '../repositories/order.repository.js'
 import type {
   CreateOrderInput,
   CreateOrderResult,
+  FulfillmentType,
   OrderItemInput,
 } from '../types/order.types.js'
+import {
+  assertFulfillmentEnabled,
+  assertLocalDeliveryDetails,
+  assertPickupDetails,
+  localDeliveryFee,
+  localPromisedBy,
+  readDineInTableNumber,
+  resolveDineInTable,
+} from './fulfillment.service.js'
+import { appendItemsToOpenOrder } from './update-order-items.service.js'
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
 import * as instagramChatRepository from '../../instagram/repositories/instagram-chat.repository.js'
 import { sendOrderPlacedChatConfirm } from '../../inbox-ai/services/send-order-placed-confirm.service.js'
@@ -278,7 +289,22 @@ export async function createOrder(
   let shippingAddress: Record<string, unknown>
   let customerId: number | null = null
 
-  if (isStorefront) {
+  const fulfillmentType = input.fulfillment_type
+  const storefrontMode = fulfillmentType === 'pickup' || fulfillmentType === 'local_delivery'
+  // Counter pickups on POS are allowed without a name or phone.
+  const pickupContactRequired = isStorefront || input.offline !== true
+
+  const storeForFulfillment = fulfillmentType
+    ? await storeRepository.findStoreById(storeId)
+    : null
+  if (fulfillmentType && !storeForFulfillment) {
+    throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
+  }
+  const fulfillmentPolicies = storeForFulfillment
+    ? parseShopPolicies(storeForFulfillment.shop_policies)
+    : null
+
+  if (isStorefront && !storefrontMode) {
     const storefrontShipping = input.shipping_address as StorefrontShippingAddress
     const phone = storefrontShipping.phone_number?.trim() || ''
 
@@ -294,6 +320,31 @@ export async function createOrder(
     })
     customerId = customer.id
     shippingAddress = toOrderShippingSnapshot(storefrontShipping, customer.whatsapp_number)
+  } else if (isStorefront && storefrontMode) {
+    shippingAddress = normalizeShippingAddress(input.shipping_address, whatsapp)
+    const phone =
+      (typeof shippingAddress.whatsapp_number === 'string' && shippingAddress.whatsapp_number) ||
+      (typeof shippingAddress.phone_number === 'string' && shippingAddress.phone_number) ||
+      ''
+    if (!phone) {
+      throw new AppError(400, 'Phone number is required', 'PHONE_REQUIRED')
+    }
+    if (fulfillmentType && fulfillmentPolicies) {
+      assertFulfillmentEnabled(fulfillmentPolicies, fulfillmentType, input.source)
+      if (fulfillmentType === 'pickup') {
+        assertPickupDetails(shippingAddress, input.name, phone)
+      }
+      if (fulfillmentType === 'local_delivery') {
+        assertLocalDeliveryDetails(fulfillmentPolicies, shippingAddress)
+      }
+    }
+    const customer = await findOrCreateByWhatsApp(storeId, phone, {
+      name: typeof shippingAddress.name === 'string' ? shippingAddress.name : input.name,
+      email: input.email,
+    })
+    customerId = customer.id
+    shippingAddress.whatsapp_number = customer.whatsapp_number
+    shippingAddress.phone_number = phone
   } else {
     shippingAddress = normalizeShippingAddress(input.shipping_address, whatsapp)
 
@@ -310,12 +361,43 @@ export async function createOrder(
         shippingAddress.name = customer.name
       }
     } else if (whatsapp) {
+      if (fulfillmentType && fulfillmentPolicies) {
+        assertFulfillmentEnabled(fulfillmentPolicies, fulfillmentType, input.source)
+        if (fulfillmentType === 'dine_in') {
+          await resolveDineInTable(
+            storeId,
+            input.table_id,
+            readDineInTableNumber(shippingAddress, input.table_number)
+          )
+        }
+        if (fulfillmentType === 'pickup' && pickupContactRequired) {
+          assertPickupDetails(shippingAddress, input.name, whatsapp)
+        }
+        if (fulfillmentType === 'local_delivery') {
+          assertLocalDeliveryDetails(fulfillmentPolicies, shippingAddress)
+        }
+      }
       const customer = await findOrCreateByWhatsApp(storeId, whatsapp, {
         name: input.shipping_address?.name ?? input.name,
         email: input.email,
         address: shippingAddress,
       })
       customerId = customer.id
+    } else if (fulfillmentType && fulfillmentPolicies) {
+      assertFulfillmentEnabled(fulfillmentPolicies, fulfillmentType, input.source)
+      if (fulfillmentType === 'dine_in') {
+        await resolveDineInTable(
+          storeId,
+          input.table_id,
+          readDineInTableNumber(shippingAddress, input.table_number)
+        )
+      }
+      if (fulfillmentType === 'pickup' && pickupContactRequired) {
+        assertPickupDetails(shippingAddress, input.name, whatsapp)
+      }
+      if (fulfillmentType === 'local_delivery') {
+        assertLocalDeliveryDetails(fulfillmentPolicies, shippingAddress)
+      }
     }
   }
 
@@ -360,7 +442,6 @@ export async function createOrder(
     }
   }
   const subtotal = lines.reduce((sum, line) => sum + line.line_total, 0)
-  const total = subtotal
 
   const store = await storeRepository.findStoreById(storeId)
   if (!store) {
@@ -392,10 +473,55 @@ export async function createOrder(
   const checkoutToken = randomBytes(24).toString('hex')
   const orderNumber = await orderRepository.allocateOrderNumber(storeId)
   const shopPolicies = parseShopPolicies(store.shop_policies)
-  const promisedBy = resolvePromisedByDate({
-    shopDefaultDays: shopPolicies.default_delivery_business_days,
-    productDays: lines.map((line) => line.product.delivery_business_days),
-  })
+  let resolvedTableId: number | null = null
+  if (fulfillmentType) {
+    assertFulfillmentEnabled(shopPolicies, fulfillmentType, input.source)
+    if (fulfillmentType === 'dine_in') {
+      const resolved = await resolveDineInTable(
+        storeId,
+        input.table_id,
+        readDineInTableNumber(shippingAddress, input.table_number)
+      )
+      resolvedTableId = resolved.tableId
+      if (resolved.tableNumber) {
+        shippingAddress.table_number = resolved.tableNumber
+      } else {
+        delete shippingAddress.table_number
+      }
+      const openOrder = resolvedTableId
+        ? await orderRepository.findOpenDineInOrder(storeId, resolvedTableId)
+        : resolved.tableNumber
+          ? await orderRepository.findOpenDineInOrderByTableNumber(storeId, resolved.tableNumber)
+          : null
+      if (openOrder) {
+        return appendItemsToOpenOrder({
+          store,
+          order: openOrder,
+          items: input.items,
+          offline,
+        })
+      }
+    }
+    if (fulfillmentType === 'pickup' && pickupContactRequired) {
+      assertPickupDetails(shippingAddress, input.name, whatsapp)
+    }
+    if (fulfillmentType === 'local_delivery') {
+      assertLocalDeliveryDetails(shopPolicies, shippingAddress)
+    }
+  }
+
+  const shippingFee =
+    fulfillmentType === 'local_delivery' ? localDeliveryFee(shopPolicies, subtotal) : 0
+  const orderTotal = subtotal + shippingFee
+  const promisedBy =
+    fulfillmentType === 'local_delivery'
+      ? localPromisedBy(shopPolicies)
+      : fulfillmentType === 'pickup' || fulfillmentType === 'dine_in'
+        ? null
+        : resolvePromisedByDate({
+            shopDefaultDays: shopPolicies.default_delivery_business_days,
+            productDays: lines.map((line) => line.product.delivery_business_days),
+          })
 
   let conversationId = input.conversation_id ?? null
   if (conversationId) {
@@ -414,13 +540,20 @@ export async function createOrder(
     source: input.source ?? 'storefront',
     subtotal,
     discount_amount: 0,
-    shipping_fee: 0,
+    shipping_fee: shippingFee,
     tax_amount: 0,
-    total,
+    total: orderTotal,
     shipping_address: shippingAddress,
     notes: input.notes ?? null,
     checkout_token: checkoutToken,
     promised_by: promisedBy,
+    ...(fulfillmentType
+      ? {
+          fulfillment_type: fulfillmentType,
+          table_id: fulfillmentType === 'dine_in' ? resolvedTableId : null,
+          shipping_method: fulfillmentType,
+        }
+      : {}),
   })
 
   try {
@@ -439,7 +572,7 @@ export async function createOrder(
       order_id: order.id,
       store_id: storeId,
       provider: paymentProvider,
-      amount: total,
+      amount: orderTotal,
       currency: storeCurrency,
       status: paymentRowStatus,
       payment_proof_url: isUpi ? input.payment_proof_url ?? null : null,
@@ -459,7 +592,7 @@ export async function createOrder(
     if (input.payment_method === 'razorpay') {
       const razorpayOrder = await createRazorpayOrder({
         storedConfig: storedPaymentConfig,
-        amount: total,
+        amount: orderTotal,
         currency: storeCurrency,
         receipt: orderNumber,
         notes: {
@@ -481,7 +614,7 @@ export async function createOrder(
         vpa: publicMethods.upi.vpa ?? '',
         qr_image_url: publicMethods.upi.qr_image_url,
         display_name: publicMethods.upi.display_name,
-        amount: total,
+        amount: orderTotal,
         currency: storeCurrency,
         reference: orderNumber,
       }

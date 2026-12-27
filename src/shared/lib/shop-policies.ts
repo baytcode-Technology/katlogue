@@ -17,6 +17,16 @@ export type ShopPolicies = {
   pickup_note: string | null
   courier_tracking: boolean
   customer_whatsapp: string | null
+  dine_in_enabled: boolean
+  dine_in_note: string | null
+  pickup_enabled: boolean
+  local_delivery_enabled: boolean
+  store_lat: number | null
+  store_lng: number | null
+  local_delivery_radius_km: number | null
+  local_delivery_fee: number | null
+  local_free_delivery_above: number | null
+  local_delivery_note: string | null
 }
 
 export const EMPTY_SHOP_POLICIES: ShopPolicies = {
@@ -38,6 +48,16 @@ export const EMPTY_SHOP_POLICIES: ShopPolicies = {
   pickup_note: null,
   courier_tracking: false,
   customer_whatsapp: null,
+  dine_in_enabled: false,
+  dine_in_note: null,
+  pickup_enabled: false,
+  local_delivery_enabled: false,
+  store_lat: null,
+  store_lng: null,
+  local_delivery_radius_km: null,
+  local_delivery_fee: null,
+  local_free_delivery_above: null,
+  local_delivery_note: null,
 }
 
 function asNumber(value: unknown): number | null {
@@ -95,7 +115,34 @@ export function parseShopPolicies(raw: unknown): ShopPolicies {
     pickup_note: asString(record.pickup_note),
     courier_tracking: record.courier_tracking === true,
     customer_whatsapp: asCustomerWhatsapp(record.customer_whatsapp),
+    dine_in_enabled: record.dine_in_enabled === true,
+    dine_in_note: asString(record.dine_in_note),
+    pickup_enabled: record.pickup_enabled === true,
+    local_delivery_enabled: record.local_delivery_enabled === true,
+    store_lat: asCoord(record.store_lat, -90, 90),
+    store_lng: asCoord(record.store_lng, -180, 180),
+    local_delivery_radius_km: asRadiusKm(record.local_delivery_radius_km),
+    local_delivery_fee: asMoney(record.local_delivery_fee),
+    local_free_delivery_above: asMoney(record.local_free_delivery_above),
+    local_delivery_note: asString(record.local_delivery_note),
   }
+}
+
+function asCoord(value: unknown, min: number, max: number): number | null {
+  const n = asNumber(value)
+  if (n == null || n < min || n > max) return null
+  return n
+}
+
+function asRadiusKm(value: unknown): number | null {
+  const n = asNumber(value)
+  if (n == null || n <= 0 || n > 200) return null
+  return Math.round(n * 100) / 100
+}
+
+function asMoney(value: unknown): number | null {
+  const n = asNumber(value)
+  return n != null && n >= 0 ? n : null
 }
 
 export function addBusinessDays(from: Date, days: number): string {
@@ -170,7 +217,22 @@ export function formatShopPolicyFacts(policies: ShopPolicies, currency: string):
     lines.push(`Refund after cancel: about ${policies.refund_days_after_cancel} day(s)`)
   }
   if (policies.return_note) lines.push(`Return note: ${policies.return_note}`)
-  if (policies.pickup_note) lines.push(`Pickup: ${policies.pickup_note}`)
+  if (policies.pickup_enabled) lines.push('Pickup orders: yes')
+  if (policies.dine_in_enabled) lines.push('Dine-in: yes')
+  if (policies.local_delivery_enabled) {
+    const radius =
+      policies.local_delivery_radius_km != null
+        ? ` within ${policies.local_delivery_radius_km} km`
+        : ''
+    lines.push(`Home delivery: yes${radius}`)
+    if (policies.local_delivery_fee != null) {
+      lines.push(`Home delivery charge: ${policies.local_delivery_fee} ${currency}`)
+    }
+    if (policies.local_free_delivery_above != null) {
+      lines.push(`Free home delivery above: ${policies.local_free_delivery_above} ${currency}`)
+    }
+    if (policies.local_delivery_note) lines.push(policies.local_delivery_note)
+  }
   return lines.join('\n')
 }
 
@@ -232,7 +294,22 @@ export function formatShopPolicyCustomerCopy(policies: ShopPolicies, currency: s
   if (policies.return_note && policies.returns_allowed === null) {
     lines.push(policies.return_note)
   }
-  if (policies.pickup_note) lines.push(policies.pickup_note)
+  if (policies.pickup_enabled) lines.push('Pickup is available.')
+  if (policies.dine_in_enabled) lines.push('Dine-in is available.')
+  if (policies.local_delivery_enabled) {
+    lines.push(
+      policies.local_delivery_radius_km != null
+        ? `Home delivery within ${policies.local_delivery_radius_km} km.`
+        : 'Home delivery is available.'
+    )
+    if (policies.local_delivery_fee != null) {
+      lines.push(`Home delivery charge: ${policies.local_delivery_fee} ${currency}.`)
+    }
+    if (policies.local_free_delivery_above != null) {
+      lines.push(`Free home delivery above ${policies.local_free_delivery_above} ${currency}.`)
+    }
+    if (policies.local_delivery_note) lines.push(policies.local_delivery_note)
+  }
   return lines.join('\n')
 }
 
@@ -260,7 +337,7 @@ export function formatShopPolicyCustomerCopyForAsk(
       : ask === 'hours'
         ? /^hours:/i
         : ask === 'delivery'
-          ? /^(usual delivery|delivery charge|free delivery|same-day|next-day|we deliver)/i
+          ? /^(usual delivery|delivery charge|free delivery|same-day|next-day|we deliver|home delivery|free home delivery|pickup|dine-in)/i
           : ask === 'returns'
             ? /^(returns:|exchange:|refund after|return )/i
             : ask === 'offers'

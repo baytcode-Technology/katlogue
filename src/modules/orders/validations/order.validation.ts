@@ -25,6 +25,9 @@ export const createOrderSchema = z.object({
   conversation_id: optionalEntityId('Invalid conversation id'),
   /** Merchant POS: allow oversell and negative stock. Storefront: reject insufficient stock. */
   offline: z.boolean().default(false),
+  fulfillment_type: z.enum(['courier', 'local_delivery', 'pickup', 'dine_in']).optional(),
+  table_id: optionalEntityId('Invalid table id'),
+  table_number: optionalTrimmedString(40),
 })
 
 export type CreateOrderBody = z.infer<typeof createOrderSchema>

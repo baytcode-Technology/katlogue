@@ -27,6 +27,15 @@ export type PublicStoreResponse = {
   payment_methods: PublicPaymentMethods
   theme_config: ThemeConfig | null
   customer_whatsapp: string | null
+  pickup_enabled: boolean
+  local_delivery_enabled: boolean
+  local_delivery_radius_km: number | null
+  local_delivery_fee: number | null
+  local_free_delivery_above: number | null
+  local_delivery_note: string | null
+  store_lat: number | null
+  store_lng: number | null
+  dine_in_enabled: boolean
 }
 
 export function toPublicStore(store: Store): PublicStore {
@@ -55,5 +64,14 @@ export function toPublicStoreResponse(store: PublicStore): PublicStoreResponse {
     payment_methods: store.payment_methods,
     theme_config: store.theme_config ?? null,
     customer_whatsapp: parseShopPolicies(store.shop_policies).customer_whatsapp,
+    pickup_enabled: parseShopPolicies(store.shop_policies).pickup_enabled,
+    local_delivery_enabled: parseShopPolicies(store.shop_policies).local_delivery_enabled,
+    local_delivery_radius_km: parseShopPolicies(store.shop_policies).local_delivery_radius_km,
+    local_delivery_fee: parseShopPolicies(store.shop_policies).local_delivery_fee,
+    local_free_delivery_above: parseShopPolicies(store.shop_policies).local_free_delivery_above,
+    local_delivery_note: parseShopPolicies(store.shop_policies).local_delivery_note,
+    store_lat: parseShopPolicies(store.shop_policies).store_lat,
+    store_lng: parseShopPolicies(store.shop_policies).store_lng,
+    dine_in_enabled: parseShopPolicies(store.shop_policies).dine_in_enabled,
   }
 }

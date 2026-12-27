@@ -151,6 +151,24 @@ export async function updateVariant(
   return data as ProductVariant
 }
 
+export async function updateVariantsByProductId(
+  productId: number,
+  patch: Pick<UpdateProductVariantInput, 'mark_as_sold'>,
+): Promise<void> {
+  const row: Record<string, unknown> = {}
+  if (patch.mark_as_sold !== undefined) row.mark_as_sold = patch.mark_as_sold
+  if (Object.keys(row).length === 0) return
+
+  const { error } = await supabaseAdmin
+    .from('product_variants')
+    .update(row)
+    .eq('product_id', productId)
+
+  if (error) {
+    throw new AppError(400, error.message, 'VARIANT_UPDATE_FAILED')
+  }
+}
+
 export async function syncPriceDeltasForBaseChange(
   productId: number,
   basePrice: number,

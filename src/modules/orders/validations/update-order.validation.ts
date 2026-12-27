@@ -49,6 +49,23 @@ export const updateOrderSchema = z
     { message: 'At least one field is required to update' }
   )
 
+export const updateOrderItemsSchema = z.object({
+  store_id: entityId('Invalid store id'),
+  items: z
+    .array(
+      z.object({
+        product_id: entityId('Invalid product id'),
+        quantity: z.coerce.number().int().min(1),
+        variant_id: entityId('Invalid variant id').optional(),
+      })
+    )
+    .min(1, 'At least one item is required'),
+  fulfillment_type: z.enum(['courier', 'local_delivery', 'pickup', 'dine_in']).nullable().optional(),
+  table_id: z.union([entityId('Invalid table id'), z.null()]).optional(),
+  table_number: z.string().trim().max(40).optional(),
+  shipping_address: z.record(z.string(), z.unknown()).optional(),
+})
+
 export const getOrderQuerySchema = z.object({
   store_id: entityId('Invalid store id'),
 })
@@ -58,5 +75,6 @@ export const orderIdParamSchema = z.object({
 })
 
 export type UpdateOrderBody = z.infer<typeof updateOrderSchema>
+export type UpdateOrderItemsBody = z.infer<typeof updateOrderItemsSchema>
 export type GetOrderQuery = z.infer<typeof getOrderQuerySchema>
 export type OrderIdParam = z.infer<typeof orderIdParamSchema>

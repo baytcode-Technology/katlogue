@@ -3,7 +3,7 @@ import * as variantRepository from '../repositories/product-variant.repository.j
 import type { ProductListItem, VariantStockSummary } from '../types/product.types.js'
 import type { ProductVariant } from '../types/product-variant.types.js'
 
-function summarizeVariants(variants: ProductVariant[]): VariantStockSummary | null {
+export function summarizeVariants(variants: ProductVariant[]): VariantStockSummary | null {
   if (variants.length === 0) return null
 
   let nonInventoryCount = 0
@@ -12,12 +12,12 @@ function summarizeVariants(variants: ProductVariant[]): VariantStockSummary | nu
   let maxQty = Number.NEGATIVE_INFINITY
 
   for (const variant of variants) {
-    if (variant.mark_as_non_inventory) {
-      nonInventoryCount += 1
-      continue
-    }
     if (variant.mark_as_sold) {
       soldOutCount += 1
+      continue
+    }
+    if (variant.mark_as_non_inventory) {
+      nonInventoryCount += 1
       continue
     }
     const qty = variant.stock_qty

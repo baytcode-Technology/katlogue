@@ -4,6 +4,7 @@ import { AppError } from '../../../shared/errors/app.error.js'
 import * as orderRepository from '../repositories/order.repository.js'
 import type { z } from 'zod'
 import { publicOrderStatusQuerySchema } from '../../payments/validations/payment-config.validation.js'
+import { orderWhatsAppConfirmSentAt } from '../../inbox-ai/lib/order-confirm-persist.js'
 
 type PublicOrderStatusQuery = z.infer<typeof publicOrderStatusQuerySchema>
 
@@ -54,6 +55,7 @@ export const getPublicOrderStatus = asyncHandler(async (req: Request, res: Respo
       table_number: tableNumber || null,
       promised_by: order.promised_by ?? null,
       tracking_number: order.tracking_number ?? null,
+      whatsapp_confirm_sent: Boolean(orderWhatsAppConfirmSentAt(order)),
       subtotal: order.subtotal,
       shipping_fee: order.shipping_fee,
       total: order.total,

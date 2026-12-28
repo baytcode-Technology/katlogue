@@ -15,3 +15,13 @@ export function assertWithinMessagingWindow(input: {
     throw new AppError(403, input.expiredMessage, input.expiredCode)
   }
 }
+
+/**
+ * Storefront WhatsApp confirmation may only auto-send inside a real open window.
+ * A missing inbound timestamp means the customer has never messaged this WABA.
+ */
+export function isCustomerMessagingWindowOpen(lastInboundAt: string | null): boolean {
+  if (!lastInboundAt) return false
+  const elapsed = Date.now() - new Date(lastInboundAt).getTime()
+  return Number.isFinite(elapsed) && elapsed >= 0 && elapsed <= MESSAGING_WINDOW_MS
+}

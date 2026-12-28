@@ -7,6 +7,7 @@ import {
   parseStoredPaymentConfig,
 } from '../lib/payment-config.js'
 import { markRazorpayOrderPaid } from './mark-razorpay-order-paid.service.js'
+import { maybeAutoSendPaidStorefrontWhatsAppConfirm } from '../../inbox-ai/services/storefront-order-confirm.service.js'
 
 type RazorpayWebhookPayload = {
   event: string
@@ -87,10 +88,15 @@ export async function processRazorpayWebhook(rawBody: string, signature: string 
       return
     }
 
-    await markRazorpayOrderPaid({
+    const paid = await markRazorpayOrderPaid({
       payment,
       providerPaymentId,
     })
+    try {
+      await maybeAutoSendPaidStorefrontWhatsAppConfirm(paid.order.id)
+    } catch (err) {
+      console.error('[inbox-ai] storefront WhatsApp confirm failed', err)
+    }
     return
   }
 

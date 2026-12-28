@@ -4,10 +4,17 @@ import type { Store, ThemeConfig } from '../../stores/types/store.types.js'
 import { parseStoredNotificationPreferences } from '../../notifications/lib/notification-preferences.js'
 import type { StoredNotificationPreferences } from '../../notifications/types/notification.types.js'
 import { parseShopPolicies } from '../../../shared/lib/shop-policies.js'
+import { isWhatsAppReadyForStore } from '../../whatsapp/services/whatsapp.service.js'
 
 /** Store fields safe to expose on the public storefront (no secrets). */
 export type PublicStore = Omit<Store, 'wa_access_token' | 'payment_config'> & {
   payment_methods: PublicPaymentMethods
+  whatsapp_connected: boolean
+}
+
+function digitsOnly(value: string | null | undefined): string | null {
+  const digits = (value ?? '').replace(/\D/g, '')
+  return /^\d{8,15}$/.test(digits) ? digits : null
 }
 
 /** Whitelisted fields returned by GET /api/public/store. */
@@ -27,6 +34,8 @@ export type PublicStoreResponse = {
   payment_methods: PublicPaymentMethods
   theme_config: ThemeConfig | null
   customer_whatsapp: string | null
+  order_whatsapp: string | null
+  whatsapp_connected: boolean
   pickup_enabled: boolean
   local_delivery_enabled: boolean
   local_delivery_radius_km: number | null
@@ -44,6 +53,7 @@ export function toPublicStore(store: Store): PublicStore {
   return {
     ...rest,
     payment_methods: toPublicPaymentMethods(stored),
+    whatsapp_connected: isWhatsAppReadyForStore(store),
   }
 }
 
@@ -64,6 +74,11 @@ export function toPublicStoreResponse(store: PublicStore): PublicStoreResponse {
     payment_methods: store.payment_methods,
     theme_config: store.theme_config ?? null,
     customer_whatsapp: parseShopPolicies(store.shop_policies).customer_whatsapp,
+    whatsapp_connected: store.whatsapp_connected,
+    order_whatsapp: store.whatsapp_connected
+      ? digitsOnly(store.whatsapp_number) ??
+        digitsOnly(parseShopPolicies(store.shop_policies).customer_whatsapp)
+      : digitsOnly(parseShopPolicies(store.shop_policies).customer_whatsapp),
     pickup_enabled: parseShopPolicies(store.shop_policies).pickup_enabled,
     local_delivery_enabled: parseShopPolicies(store.shop_policies).local_delivery_enabled,
     local_delivery_radius_km: parseShopPolicies(store.shop_policies).local_delivery_radius_km,

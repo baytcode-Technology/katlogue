@@ -20,6 +20,24 @@ assert.equal(
 assert.equal(isStorefrontOrderConfirmMessage('I just placed order FEB26-12 please confirm'), true)
 assert.equal(isStorefrontOrderConfirmMessage('status of order JAN26-5 please'), false)
 assert.equal(isStorefrontOrderConfirmMessage('Hi, I just placed an order. Please confirm.'), false)
+assert.equal(
+  isStorefrontOrderConfirmMessage(
+    [
+      '*JAN26-5*',
+      '*1× Linen Shirt*',
+      '  ↳ Md / Green',
+      'Item total: ₹566.00 (Qty: 1)',
+      'Delivery: ₹0.00',
+      'Total: ₹566.00',
+      'Customer: Muhammed Nuaim 7736230788',
+      'Service: Local delivery',
+      'Payment: Cash on delivery (Pending)',
+      '',
+      'Hi, I just placed order JAN26-5. Please confirm.',
+    ].join('\n'),
+  ),
+  true
+)
 
 const items: OrderItem[] = [
   {

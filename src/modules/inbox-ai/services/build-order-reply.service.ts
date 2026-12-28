@@ -106,9 +106,16 @@ export function formatRecipientAddress(addr: Record<string, unknown> | null | un
 } {
   if (!addr || typeof addr !== 'object') return { name: null, address: null }
   const name = readAddressField(addr, 'name')
-  const parts = ['address', 'city', 'district', 'state', 'postcode']
-    .map((key) => readAddressField(addr, key))
-    .filter((part): part is string => Boolean(part))
+  const street = readAddressField(addr, 'address')
+  const landmark = readAddressField(addr, 'landmark')
+  const parts = [
+    street,
+    landmark && landmark.toLowerCase() !== street?.toLowerCase() ? landmark : null,
+    readAddressField(addr, 'city'),
+    readAddressField(addr, 'district'),
+    readAddressField(addr, 'state'),
+    readAddressField(addr, 'postcode'),
+  ].filter((part): part is string => Boolean(part))
   return { name, address: parts.length ? parts.join(', ') : null }
 }
 

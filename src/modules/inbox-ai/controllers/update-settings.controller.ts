@@ -3,6 +3,10 @@ import { asyncHandler } from '../../../shared/helpers/async-handler.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
+import {
+  readStoreOrderConfirmReply,
+  saveStoreOrderConfirmReply,
+} from '../lib/order-confirm-persist.js'
 
 export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Response) => {
   if (!req.authUser) throw new AppError(401, 'Unauthorized', 'UNAUTHORIZED')
@@ -12,6 +16,7 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
     ai_auto_reply_enabled?: boolean
     ai_system_prompt?: string | null
     ai_language?: string | null
+    ai_order_confirm_reply?: string | null
     ai_third_party_consent?: true
   }
 
@@ -40,7 +45,7 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
     )
   }
 
-  const store = await storeRepository.updateStore(Number(storeId), {
+  let store = await storeRepository.updateStore(Number(storeId), {
     ...(body.ai_auto_reply_enabled !== undefined
       ? { ai_auto_reply_enabled: body.ai_auto_reply_enabled }
       : {}),
@@ -51,6 +56,10 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
       : {}),
   })
 
+  if (body.ai_order_confirm_reply !== undefined) {
+    store = await saveStoreOrderConfirmReply(store, body.ai_order_confirm_reply)
+  }
+
   res.status(200).json({
     success: true,
     message: 'Inbox AI settings updated',
@@ -58,6 +67,7 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
       ai_auto_reply_enabled: store.ai_auto_reply_enabled ?? false,
       ai_system_prompt: store.ai_system_prompt,
       ai_language: store.ai_language,
+      ai_order_confirm_reply: readStoreOrderConfirmReply(store),
       ai_third_party_consented: Boolean(store.ai_third_party_consent_at),
       premium: hasPremiumAccess(store),
     },

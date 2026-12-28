@@ -47,6 +47,10 @@ import {
   handleWhatsAppCheckoutText,
   startWhatsAppBookCheckout,
 } from './whatsapp-chat-checkout.service.js'
+import {
+  markStorefrontOrderConfirmSent,
+  replyToStorefrontOrderConfirm,
+} from './storefront-order-confirm.service.js'
 
 export type { InboxAiChannel } from './conversation-history.service.js'
 
@@ -195,6 +199,19 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
         recentMessages,
       })
       if (handled) return
+
+      const confirmReply = await replyToStorefrontOrderConfirm({
+        store,
+        conversation,
+        text,
+      })
+      if (confirmReply) {
+        await deliverPlainText(input, store, conversation, confirmReply.message)
+        if (confirmReply.orderId) {
+          await markStorefrontOrderConfirmSent(confirmReply.orderId)
+        }
+        return
+      }
     }
 
     if (shouldSkipAutomatedInbound(text, recentMessages)) {

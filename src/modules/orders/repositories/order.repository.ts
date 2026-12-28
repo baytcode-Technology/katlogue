@@ -299,6 +299,9 @@ export async function updateOrder(orderId: number, patch: UpdateOrderInput): Pro
   if (patch.fulfillment_type !== undefined) row.fulfillment_type = patch.fulfillment_type
   if (patch.table_id !== undefined) row.table_id = patch.table_id
   if (patch.shipping_address !== undefined) row.shipping_address = patch.shipping_address
+  if (patch.whatsapp_confirm_sent_at !== undefined) {
+    row.whatsapp_confirm_sent_at = patch.whatsapp_confirm_sent_at
+  }
   if (patch.subtotal !== undefined) row.subtotal = patch.subtotal
   if (patch.shipping_fee !== undefined) row.shipping_fee = patch.shipping_fee
   if (patch.total !== undefined) row.total = patch.total

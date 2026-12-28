@@ -27,6 +27,7 @@ export type ShopPolicies = {
   local_delivery_fee: number | null
   local_free_delivery_above: number | null
   local_delivery_note: string | null
+  ai_order_confirm_reply?: string | null
 }
 
 export const EMPTY_SHOP_POLICIES: ShopPolicies = {
@@ -125,6 +126,7 @@ export function parseShopPolicies(raw: unknown): ShopPolicies {
     local_delivery_fee: asMoney(record.local_delivery_fee),
     local_free_delivery_above: asMoney(record.local_free_delivery_above),
     local_delivery_note: asString(record.local_delivery_note),
+    ai_order_confirm_reply: asString(record.ai_order_confirm_reply),
   }
 }
 

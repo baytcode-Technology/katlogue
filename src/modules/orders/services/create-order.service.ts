@@ -66,6 +66,7 @@ import { appendItemsToOpenOrder } from './update-order-items.service.js'
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
 import * as instagramChatRepository from '../../instagram/repositories/instagram-chat.repository.js'
 import { sendOrderPlacedChatConfirm } from '../../inbox-ai/services/send-order-placed-confirm.service.js'
+import { maybeAutoSendStorefrontWhatsAppConfirm } from '../../inbox-ai/services/storefront-order-confirm.service.js'
 
 async function resolveStoreConversation(
   storeId: number,
@@ -649,14 +650,26 @@ export async function createOrder(
     })
 
     if (conversationId) {
-      void sendOrderPlacedChatConfirm({
-        store,
-        order,
-        items: orderItems,
-        conversationId,
-      }).catch((err) => {
+      try {
+        await sendOrderPlacedChatConfirm({
+          store,
+          order,
+          items: orderItems,
+          conversationId,
+        })
+      } catch (err) {
         console.error('[inbox-ai] order confirm failed', err)
-      })
+      }
+    } else if (isStorefront && input.payment_method !== 'razorpay') {
+      try {
+        await maybeAutoSendStorefrontWhatsAppConfirm({
+          store,
+          order,
+          items: orderItems,
+        })
+      } catch (err) {
+        console.error('[inbox-ai] storefront WhatsApp confirm failed', err)
+      }
     }
 
     if (isStorefront && customerId) {

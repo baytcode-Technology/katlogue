@@ -6,6 +6,7 @@ import {
   parseStoredPaymentConfig,
 } from '../lib/payment-config.js'
 import { markRazorpayOrderPaid } from './mark-razorpay-order-paid.service.js'
+import { maybeAutoSendPaidStorefrontWhatsAppConfirm } from '../../inbox-ai/services/storefront-order-confirm.service.js'
 import { verifyRazorpayPaymentSignature } from './razorpay.service.js'
 import type { VerifyRazorpayPaymentBody } from '../validations/verify-razorpay-payment.validation.js'
 
@@ -25,6 +26,11 @@ export async function verifyRazorpayPaymentForStore(
   }
 
   if (order.payment_status === 'paid' && payment.status === 'paid') {
+    try {
+      await maybeAutoSendPaidStorefrontWhatsAppConfirm(order.id)
+    } catch (err) {
+      console.error('[inbox-ai] storefront WhatsApp confirm failed', err)
+    }
     return {
       order_id: order.id,
       order_number: order.order_number,
@@ -60,6 +66,12 @@ export async function verifyRazorpayPaymentForStore(
     payment,
     providerPaymentId: body.razorpay_payment_id,
   })
+
+  try {
+    await maybeAutoSendPaidStorefrontWhatsAppConfirm(result.order.id)
+  } catch (err) {
+    console.error('[inbox-ai] storefront WhatsApp confirm failed', err)
+  }
 
   return {
     order_id: result.order.id,

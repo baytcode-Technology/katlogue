@@ -143,6 +143,8 @@ export type Order = {
 
   checkout_token: string | null
 
+  whatsapp_confirm_sent_at?: string | null
+
   merchant_viewed_at: string | null
 
   created_at: string
@@ -228,6 +230,8 @@ export type UpdateOrderInput = Partial<{
   table_id: number | null
 
   shipping_address: Record<string, unknown>
+
+  whatsapp_confirm_sent_at: string | null
 
   subtotal: number
 

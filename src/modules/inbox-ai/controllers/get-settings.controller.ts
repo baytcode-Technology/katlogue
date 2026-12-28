@@ -3,6 +3,7 @@ import { asyncHandler } from '../../../shared/helpers/async-handler.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
+import { readStoreOrderConfirmReply } from '../lib/order-confirm-persist.js'
 
 export const getInboxAiSettings = asyncHandler(async (req: Request, res: Response) => {
   if (!req.authUser) throw new AppError(401, 'Unauthorized', 'UNAUTHORIZED')
@@ -20,6 +21,7 @@ export const getInboxAiSettings = asyncHandler(async (req: Request, res: Respons
       ai_auto_reply_enabled: store.ai_auto_reply_enabled ?? false,
       ai_system_prompt: store.ai_system_prompt,
       ai_language: store.ai_language,
+      ai_order_confirm_reply: readStoreOrderConfirmReply(store),
       ai_third_party_consented: Boolean(store.ai_third_party_consent_at),
       premium: hasPremiumAccess(store),
     },

@@ -42,14 +42,16 @@ function buildEmbeddedSignupBridgeHtml(input: {
       cursor: pointer;
     }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.secondary { margin-top: 10px; background: #111; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Connect WhatsApp Business</h1>
-    <p>Tap the button below to open Meta Embedded Signup. If you use an existing WhatsApp Business app number, enter the verification code on your phone when prompted. On the last Meta screen, tap Continue to feature setup so AiShopy can finish the connection.</p>
+    <p>Tap Continue with Meta. Keep this AiShopy page open. On the last Meta screen tap Continue to feature setup, then return here if Meta opens WhatsApp Manager.</p>
     <div id="status" class="status">Loading Meta SDK…</div>
     <button id="launch" type="button" disabled>Continue with Meta</button>
+    <button id="returnApp" class="secondary" type="button" style="display:none">Return to AiShopy</button>
     <p style="margin:16px 0 0"><a id="fallback" href="${input.oauthLaunchUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">Meta window did not open? Continue in this browser</a></p>
   </div>
   <script>
@@ -65,6 +67,7 @@ function buildEmbeddedSignupBridgeHtml(input: {
       var OAUTH_LAUNCH = ${safe(input.oauthLaunchUrl)};
       var statusEl = document.getElementById('status');
       var launchBtn = document.getElementById('launch');
+      var returnBtn = document.getElementById('returnApp');
       var sdkReady = false;
       var loginStarted = false;
       var esInProgress = false;
@@ -72,6 +75,7 @@ function buildEmbeddedSignupBridgeHtml(input: {
       var authCode = null;
       var completing = false;
       var waitTimer = null;
+      var pollTimer = null;
       var wabaId = null;
       var phoneNumberId = null;
       var finishPosted = null;
@@ -103,6 +107,14 @@ function buildEmbeddedSignupBridgeHtml(input: {
         return JSON.parse(raw);
       }
 
+      function readQuery() {
+        try {
+          return new URLSearchParams(window.location.search);
+        } catch (e) {
+          return new URLSearchParams();
+        }
+      }
+
       function postEsEvent(payload) {
         return fetch(API_BASE + '/api/whatsapp/embedded-signup/event', {
           method: 'POST',
@@ -112,8 +124,20 @@ function buildEmbeddedSignupBridgeHtml(input: {
           if (body && body.data) {
             if (body.data.wabaId) wabaId = String(body.data.wabaId);
             if (body.data.phoneNumberId) phoneNumberId = String(body.data.phoneNumberId);
+            if (body.data.onboardingComplete) esFinishReceived = true;
           }
         }).catch(function () { /* best-effort */ });
+      }
+
+      function pollSession() {
+        return fetch(API_BASE + '/api/whatsapp/embedded-signup/session?state=' + encodeURIComponent(STATE))
+          .then(function (res) { return res.json(); })
+          .then(function (body) {
+            if (!body || !body.data) return;
+            if (body.data.wabaId) wabaId = String(body.data.wabaId);
+            if (body.data.phoneNumberId) phoneNumberId = String(body.data.phoneNumberId);
+            if (body.data.onboardingComplete) esFinishReceived = true;
+          }).catch(function () { /* best-effort */ });
       }
 
       function isFacebookOrigin(origin) {
@@ -139,15 +163,37 @@ function buildEmbeddedSignupBridgeHtml(input: {
         return APP_REDIRECT + '?' + returnQuery(code);
       }
 
+      function notifyApp(code) {
+        var payload = {
+          type: 'whatsapp-oauth',
+          code: code,
+          state: STATE,
+          wabaId: wabaId,
+          phoneNumberId: phoneNumberId
+        };
+        try {
+          if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+            window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+          }
+        } catch (e) { /* ignore */ }
+        try {
+          if (window.opener && window.opener !== window) {
+            window.opener.postMessage(payload, '*');
+          }
+        } catch (e) { /* ignore */ }
+      }
+
       function completeWithCode(code) {
         if (completing || !code) return;
         completing = true;
+        returnBtn.style.display = 'block';
         setStatus('Success — returning to AiShopy…');
         var posted = finishPosted || Promise.resolve();
         var returned = false;
         function goBack() {
           if (returned) return;
           returned = true;
+          notifyApp(code);
           var target = WEB_RETURN
             ? WEB_RETURN + '?' + returnQuery(code)
             : buildDeepLink(code);
@@ -158,17 +204,37 @@ function buildEmbeddedSignupBridgeHtml(input: {
       }
 
       function stopWaiting() {
-        if (!waitTimer) return;
-        clearInterval(waitTimer);
-        waitTimer = null;
+        if (waitTimer) {
+          clearInterval(waitTimer);
+          waitTimer = null;
+        }
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      function maybeFinish() {
+        if (authCode && (wabaId || esFinishReceived)) {
+          completeWithCode(authCode);
+          return true;
+        }
+        return false;
       }
 
       function waitForReturn() {
         if (waitTimer || completing) return;
         var attempts = 0;
+        if (!pollTimer) {
+          pollTimer = setInterval(function () { void pollSession().then(maybeFinish); }, 700);
+        }
         waitTimer = setInterval(function () {
           attempts++;
-          if (authCode && (wabaId || attempts >= 40)) {
+          if (maybeFinish()) {
+            stopWaiting();
+            return;
+          }
+          if (authCode && attempts >= 40) {
             stopWaiting();
             completeWithCode(authCode);
           } else if (!authCode && attempts >= 120) {
@@ -180,38 +246,45 @@ function buildEmbeddedSignupBridgeHtml(input: {
         }, 500);
       }
 
-      window.addEventListener('message', function (event) {
-        if (!isFacebookOrigin(event.origin)) return;
+      function handleSignupPayload(data) {
+        if (!data || data.type !== 'WA_EMBEDDED_SIGNUP') return;
+        esInProgress = true;
+        captureAssets(data);
+        setStatus('Signup step: ' + (data.event || 'unknown'));
+        if (isFinishEvent(data.event) || wabaId) {
+          esFinishReceived = true;
+          finishPosted = postEsEvent(data);
+          setStatus('Signup complete — finishing connection…');
+          if (!maybeFinish()) waitForReturn();
+        } else {
+          void postEsEvent(data);
+          if (data.event === 'CANCEL') {
+            loginStarted = false;
+            launchBtn.disabled = false;
+            setStatus('Signup was cancelled in Meta.', true);
+          }
+        }
+      }
 
+      window.addEventListener('message', function (event) {
         try {
           var data = parseSignupMessage(event.data);
-          if (data && data.type === 'WA_EMBEDDED_SIGNUP') {
-            esInProgress = true;
-            captureAssets(data);
-            setStatus('Signup step: ' + (data.event || 'unknown'));
-            if (isFinishEvent(data.event)) {
-              esFinishReceived = true;
-              finishPosted = postEsEvent(data);
-              setStatus('Signup complete — finishing connection…');
-              if (authCode && wabaId) completeWithCode(authCode);
-              else waitForReturn();
-            } else {
-              void postEsEvent(data);
-              if (data.event === 'CANCEL') {
-                loginStarted = false;
-                launchBtn.disabled = false;
-                setStatus('Signup was cancelled in Meta.', true);
-              }
-            }
+          if (data && data.type === 'whatsapp-oauth' && data.code) {
+            authCode = data.code;
+            if (data.wabaId) wabaId = String(data.wabaId);
+            if (data.phoneNumberId) phoneNumberId = String(data.phoneNumberId);
+            completeWithCode(authCode);
+            return;
           }
+          if (!isFacebookOrigin(event.origin) && !(data && data.type === 'WA_EMBEDDED_SIGNUP')) return;
+          handleSignupPayload(data);
         } catch (e) { /* ignore non-JSON */ }
       });
 
       function handleLoginResponse(response) {
         if (response.authResponse && response.authResponse.code) {
           authCode = response.authResponse.code;
-          if (esFinishReceived && wabaId) completeWithCode(authCode);
-          else waitForReturn();
+          if (!maybeFinish()) waitForReturn();
           return;
         }
 
@@ -223,7 +296,8 @@ function buildEmbeddedSignupBridgeHtml(input: {
         if (loginStarted || esInProgress) {
           loginStarted = false;
           launchBtn.disabled = false;
-          setStatus('On the last Meta screen tap Continue to feature setup. Closing that window with the X does not connect AiShopy.', true);
+          setStatus('On the last Meta screen tap Continue to feature setup, then come back to this AiShopy page.', true);
+          waitForReturn();
           return;
         }
 
@@ -244,12 +318,9 @@ function buildEmbeddedSignupBridgeHtml(input: {
         loginStarted = true;
         esInProgress = true;
         esFinishReceived = false;
-        authCode = null;
+        authCode = authCode || null;
         completing = false;
         stopWaiting();
-        wabaId = null;
-        phoneNumberId = null;
-        finishPosted = null;
         launchBtn.disabled = true;
         setStatus('Opening Meta Embedded Signup…');
 
@@ -257,9 +328,9 @@ function buildEmbeddedSignupBridgeHtml(input: {
           config_id: CONFIG_ID,
           response_type: 'code',
           override_default_response_type: true,
-          redirect_uri: OAUTH_CALLBACK,
           fallback_redirect_uri: OAUTH_CALLBACK,
           state: STATE,
+          display: 'popup',
           extras: {
             setup: {},
             version: 'v4',
@@ -277,6 +348,10 @@ function buildEmbeddedSignupBridgeHtml(input: {
         startEmbeddedSignup();
       });
 
+      returnBtn.addEventListener('click', function () {
+        if (authCode) completeWithCode(authCode);
+      });
+
       window.fbAsyncInit = function () {
         window.FB.init({
           appId: APP_ID,
@@ -288,6 +363,13 @@ function buildEmbeddedSignupBridgeHtml(input: {
         sdkReady = true;
         launchBtn.disabled = false;
         setStatus('Tap Continue with Meta to start signup.');
+        var params = readQuery();
+        var returnedCode = params.get('code');
+        if (returnedCode) {
+          authCode = returnedCode;
+          setStatus('Meta returned to AiShopy — finishing connection…');
+          waitForReturn();
+        }
       };
 
       (function loadSdk(d, s, id) {

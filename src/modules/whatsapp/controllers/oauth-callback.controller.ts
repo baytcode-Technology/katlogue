@@ -72,6 +72,23 @@ export const metaOAuthCallback = asyncHandler(async (req: Request, res: Response
   if (session?.wabaId) redirectQuery.waba_id = session.wabaId
   if (session?.phoneNumberId) redirectQuery.phone_number_id = session.phoneNumberId
 
+  // If Meta returned a code before the WABA event, send the browser back to the
+  // AiShopy bridge so it can finish and then return to the app or website.
+  if (state && !session?.wabaId) {
+    const apiBaseUrl =
+      env.API_PUBLIC_URL?.replace(/\/$/, '') ??
+      `${req.protocol}://${req.get('host') ?? 'localhost'}`
+    const bridge = new URL(`${apiBaseUrl}/api/whatsapp/embedded-signup`)
+    bridge.searchParams.set('state', state)
+    bridge.searchParams.set('code', code)
+    if (!isMobileClient(userAgent)) bridge.searchParams.set('return', 'web')
+    console.info('[whatsapp][oauth-callback] returning to bridge to collect WABA', {
+      hasState: true,
+    })
+    res.redirect(302, bridge.toString())
+    return
+  }
+
   console.info('[whatsapp][oauth-callback] redirecting', {
     hasCode: true,
     hasState: Boolean(state),

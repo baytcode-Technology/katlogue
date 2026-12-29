@@ -41,6 +41,7 @@ import { metaOAuthLaunch } from '../controllers/oauth-launch.controller.js'
 import { embeddedSignupPage } from '../controllers/embedded-signup-page.controller.js'
 
 import { embeddedSignupEvent } from '../controllers/embedded-signup-event.controller.js'
+import { embeddedSignupNumber } from '../controllers/embedded-signup-number.controller.js'
 import { embeddedSignupSessionStatus } from '../controllers/embedded-signup-session.controller.js'
 
 import { offboardWhatsApp } from '../controllers/offboard-whatsapp.controller.js'
@@ -122,6 +123,8 @@ router.get('/embedded-signup', embeddedSignupPage)
 router.get('/embedded-signup/session', embeddedSignupSessionStatus)
 
 router.post('/embedded-signup/event', embeddedSignupEvent)
+
+router.post('/embedded-signup/number', embeddedSignupNumber)
 
 router.post(
 

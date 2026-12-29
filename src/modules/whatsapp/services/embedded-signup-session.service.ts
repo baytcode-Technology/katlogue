@@ -7,6 +7,15 @@ export type EmbeddedSignupSessionEvent = {
   at: number
 }
 
+/** What complete-onboarding returns, kept so a late browser return gets the same answer. */
+export type SignupCompletionResult = {
+  storeId: number
+  phoneNumberId: string | null
+  wabaId: string | null
+  whatsappNumber: string | null
+  syncTriggered: boolean
+}
+
 export type EmbeddedSignupSession = {
   storeId: number
   nonce: string
@@ -18,10 +27,39 @@ export type EmbeddedSignupSession = {
   verifyOtpSeen: boolean
   cancelled: boolean
   errored: boolean
+  /** True only when the signed-in store owner started this session via /connect. */
+  trusted: boolean
+  /** Digits of the number the owner said they are connecting. */
+  claimedNumber: string | null
+  claimedAt: number | null
+  completing: 'browser' | 'webhook' | null
+  completed: SignupCompletionResult | null
+  completionError: string | null
 }
 
 const sessions = new Map<string, EmbeddedSignupSession>()
 const SESSION_TTL_MS = 60 * 60 * 1000
+
+function createSession(storeId: number, nonce: string, trusted: boolean): EmbeddedSignupSession {
+  return {
+    storeId,
+    nonce,
+    createdAt: Date.now(),
+    events: [],
+    wabaId: null,
+    phoneNumberId: null,
+    onboardingComplete: false,
+    verifyOtpSeen: false,
+    cancelled: false,
+    errored: false,
+    trusted,
+    claimedNumber: null,
+    claimedAt: null,
+    completing: null,
+    completed: null,
+    completionError: null,
+  }
+}
 
 export function parseEmbeddedSignupState(state: string): { storeId: number; nonce: string } | null {
   try {
@@ -49,21 +87,19 @@ function pruneExpiredSessions(): void {
   }
 }
 
-export function ensureEmbeddedSignupSession(state: string, storeId: number, nonce: string): void {
+/**
+ * `trusted` must only be passed by the authenticated /connect handler. The state value is
+ * plain base64, so sessions created from a public URL can never claim a WhatsApp number.
+ */
+export function ensureEmbeddedSignupSession(
+  state: string,
+  storeId: number,
+  nonce: string,
+  options: { trusted?: boolean } = {}
+): void {
   pruneExpiredSessions()
   if (!sessions.has(state)) {
-    sessions.set(state, {
-      storeId,
-      nonce,
-      createdAt: Date.now(),
-      events: [],
-      wabaId: null,
-      phoneNumberId: null,
-      onboardingComplete: false,
-      verifyOtpSeen: false,
-      cancelled: false,
-      errored: false,
-    })
+    sessions.set(state, createSession(storeId, nonce, options.trusted === true))
   }
 }
 
@@ -80,18 +116,7 @@ export function recordEmbeddedSignupEvent(input: {
 
   let session = sessions.get(input.state)
   if (!session) {
-    session = {
-      storeId: parsed.storeId,
-      nonce: parsed.nonce,
-      createdAt: Date.now(),
-      events: [],
-      wabaId: null,
-      phoneNumberId: null,
-      onboardingComplete: false,
-      verifyOtpSeen: false,
-      cancelled: false,
-      errored: false,
-    }
+    session = createSession(parsed.storeId, parsed.nonce, false)
     sessions.set(input.state, session)
   }
 
@@ -151,4 +176,83 @@ export function getEmbeddedSignupSession(state: string | null | undefined): Embe
   if (!state) return null
   pruneExpiredSessions()
   return sessions.get(state) ?? null
+}
+
+export function claimSignupNumber(state: string, digits: string): EmbeddedSignupSession {
+  const session = getEmbeddedSignupSession(state)
+  if (!session?.trusted) {
+    throw new AppError(
+      410,
+      'This connect page has expired. Go back to AiShopy and tap Connect WhatsApp again.',
+      'ES_SESSION_EXPIRED'
+    )
+  }
+  session.claimedNumber = digits
+  session.claimedAt = Date.now()
+  session.completionError = null
+  return session
+}
+
+export function hasPendingSignupClaims(): boolean {
+  pruneExpiredSessions()
+  return [...sessions.values()].some((s) => s.trusted && s.claimedNumber && !s.completed)
+}
+
+export type SignupClaimMatch =
+  | { kind: 'none' }
+  | { kind: 'ambiguous'; sessions: EmbeddedSignupSession[] }
+  | { kind: 'match'; session: EmbeddedSignupSession; number: string }
+
+/**
+ * Find the one store that is connecting one of these numbers. Two stores claiming the same
+ * account is never resolved by guessing: it would show one merchant another's chats.
+ */
+export function matchSignupClaim(numbers: string[]): SignupClaimMatch {
+  pruneExpiredSessions()
+  const wanted = new Set(numbers.filter(Boolean))
+  const claims = [...sessions.values()]
+    .filter((s) => s.trusted && s.claimedNumber && wanted.has(s.claimedNumber))
+    .sort((a, b) => (b.claimedAt ?? 0) - (a.claimedAt ?? 0))
+
+  const latest = claims[0]
+  if (!latest) return { kind: 'none' }
+  if (new Set(claims.map((s) => s.storeId)).size > 1) {
+    return { kind: 'ambiguous', sessions: claims }
+  }
+  return { kind: 'match', session: latest, number: latest.claimedNumber! }
+}
+
+/** Only one of browser return and webhook may onboard a session at a time. */
+export function beginSignupCompletion(
+  session: EmbeddedSignupSession,
+  by: 'browser' | 'webhook'
+): boolean {
+  if (session.completing || session.completed) return false
+  session.completing = by
+  session.completionError = null
+  return true
+}
+
+export function endSignupCompletion(
+  session: EmbeddedSignupSession,
+  outcome: { result: SignupCompletionResult } | { error: string }
+): void {
+  session.completing = null
+  if ('result' in outcome) {
+    session.completed = outcome.result
+    session.completionError = null
+  } else {
+    session.completionError = outcome.error
+  }
+}
+
+/** Wait while the other path is onboarding. Resolves as soon as it finishes or on timeout. */
+export async function waitForSignupCompletion(
+  session: EmbeddedSignupSession,
+  timeoutMs: number
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (session.completing && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 300))
+  }
 }

@@ -15,6 +15,7 @@ import {
   parseWebhookFieldEvents,
   type WebhookFieldEvent,
 } from './coexistence-webhook.service.js'
+import { handleAccountUpdate } from './complete-signup-from-webhook.service.js'
 import { markHistorySyncDeclined } from './coexistence-sync.service.js'
 import { markAsRead, resolveBusinessFromNumber, resolveStoreWhatsAppCredentials, type ParsedWebhookMessage } from './whatsapp.service.js'
 import { formatWhatsAppMessagePreview } from './whatsapp-message-content.service.js'
@@ -136,6 +137,14 @@ export async function processWhatsAppWebhook(body: unknown): Promise<void> {
   const events = parseWebhookFieldEvents(body)
 
   for (const event of events) {
+    // Arrives before the store has a number, so it cannot go through the store lookup below.
+    if (event.field === 'account_update') {
+      void handleAccountUpdate(event.raw).catch((err) => {
+        console.error('[whatsapp][webhook-signup] failed', err instanceof Error ? err.message : err)
+      })
+      continue
+    }
+
     const eventKey = buildFieldEventKey(event)
     if (eventKey) {
       const isNew = await chatRepository.claimWebhookEvent(eventKey)

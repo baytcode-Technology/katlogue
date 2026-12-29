@@ -49,6 +49,8 @@ export const env = {
     APP_SECRET: optionalEnv('META_APP_SECRET'),
     EMBEDDED_SIGNUP_CONFIG_ID: optionalEnv('META_EMBEDDED_SIGNUP_CONFIG_ID'),
     OAUTH_REDIRECT_URI: optionalEnv('META_OAUTH_REDIRECT_URI'),
+    /** System user token of our own Meta business. Lets webhooks finish WhatsApp signup. */
+    SYSTEM_USER_TOKEN: optionalEnv('META_SYSTEM_USER_TOKEN'),
   },
   INSTAGRAM: {
     APP_ID: optionalEnv('INSTAGRAM_APP_ID'),

@@ -20,6 +20,8 @@ import {
 
 import { sendTemplate } from '../controllers/send-template.controller.js'
 
+import { sendMarketing } from '../controllers/send-marketing.controller.js'
+
 import { sendMessage } from '../controllers/send-message.controller.js'
 
 import { listChats } from '../controllers/list-chats.controller.js'
@@ -64,7 +66,7 @@ import {
 
 
 
-import { sendTemplateSchema } from '../validations/send-template.validation.js'
+import { sendMarketingSchema, sendTemplateSchema } from '../validations/send-template.validation.js'
 
 import { sendMessageSchema } from '../validations/send-message.validation.js'
 
@@ -174,6 +176,8 @@ router.post(
 )
 
 router.post('/send-template', requireAuth, validateBody(sendTemplateSchema), sendTemplate)
+
+router.post('/marketing/send', requireAuth, validateBody(sendMarketingSchema), sendMarketing)
 
 router.get('/chats', requireAuth, validateQuery(listChatsQuerySchema), listChats)
 

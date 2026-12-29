@@ -1,7 +1,12 @@
 import type { Request, Response } from 'express'
 import { asyncHandler } from '../../../shared/helpers/async-handler.js'
 import { AppError } from '../../../shared/errors/app.error.js'
-import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
+import {
+  hasAiAccess,
+  hasMarketingAccess,
+  hasPremiumAccess,
+} from '../../../shared/lib/subscription.js'
+import { areSilverGoldPlansReady } from '../../../shared/lib/plan-rollout.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import {
   readStoreOrderConfirmReply,
@@ -14,6 +19,7 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
   const { storeId } = req.params as { storeId: string }
   const body = req.body as {
     ai_auto_reply_enabled?: boolean
+    preset_replies_enabled?: boolean
     ai_system_prompt?: string | null
     ai_language?: string | null
     ai_order_confirm_reply?: string | null
@@ -25,10 +31,18 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
   const existing = await storeRepository.findStoreById(Number(storeId))
   if (!existing) throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
 
-  if (body.ai_auto_reply_enabled === true && !hasPremiumAccess(existing)) {
+  if (body.ai_auto_reply_enabled === true && !hasAiAccess(existing)) {
     throw new AppError(
       403,
-      'Inbox AI auto-reply requires a Business plan',
+      'Inbox AI auto-reply requires a Gold plan',
+      'SUBSCRIPTION_REQUIRED'
+    )
+  }
+
+  if (body.preset_replies_enabled === true && !hasPremiumAccess(existing)) {
+    throw new AppError(
+      403,
+      'Preset replies require a Silver or Gold plan',
       'SUBSCRIPTION_REQUIRED'
     )
   }
@@ -49,6 +63,9 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
     ...(body.ai_auto_reply_enabled !== undefined
       ? { ai_auto_reply_enabled: body.ai_auto_reply_enabled }
       : {}),
+    ...(body.preset_replies_enabled !== undefined
+      ? { preset_replies_enabled: body.preset_replies_enabled }
+      : {}),
     ...(body.ai_system_prompt !== undefined ? { ai_system_prompt: body.ai_system_prompt } : {}),
     ...(body.ai_language !== undefined ? { ai_language: body.ai_language } : {}),
     ...(consentProvided
@@ -60,16 +77,21 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
     store = await saveStoreOrderConfirmReply(store, body.ai_order_confirm_reply)
   }
 
+  const silverGoldReady = await areSilverGoldPlansReady()
+
   res.status(200).json({
     success: true,
     message: 'Inbox AI settings updated',
     data: {
       ai_auto_reply_enabled: store.ai_auto_reply_enabled ?? false,
+      preset_replies_enabled: store.preset_replies_enabled ?? false,
       ai_system_prompt: store.ai_system_prompt,
       ai_language: store.ai_language,
       ai_order_confirm_reply: readStoreOrderConfirmReply(store),
       ai_third_party_consented: Boolean(store.ai_third_party_consent_at),
       premium: hasPremiumAccess(store),
+      ai_access: hasAiAccess(store),
+      marketing_access: silverGoldReady ? hasMarketingAccess(store) : hasPremiumAccess(store),
     },
   })
 })

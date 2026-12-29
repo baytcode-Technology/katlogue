@@ -28,8 +28,10 @@ export type AuthUserRow = {
 
 const PLAN_RANK: Record<AdminStorePlan, number> = {
   starter: 1,
-  business: 2,
-  enterprise: 3,
+  silver: 2,
+  business: 3,
+  gold: 4,
+  enterprise: 5,
 }
 
 export function normalizePlanFilter(plan?: AdminPlanFilter): AdminStorePlan | undefined {

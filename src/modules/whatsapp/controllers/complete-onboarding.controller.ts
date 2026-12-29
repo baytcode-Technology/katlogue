@@ -35,7 +35,14 @@ export const completeOnboarding = asyncHandler(async (req: Request, res: Respons
   if (!store) throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
   assertPremiumAccess(store)
 
-  const esSession = getEmbeddedSignupSession(state)
+  let esSession = getEmbeddedSignupSession(state)
+  if (state && (!wabaId || !phoneNumberId)) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      esSession = getEmbeddedSignupSession(state)
+      if (esSession?.wabaId) break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+  }
   if (esSession) {
     console.info('[whatsapp][complete-onboarding] ES session before token exchange', {
       storeId,

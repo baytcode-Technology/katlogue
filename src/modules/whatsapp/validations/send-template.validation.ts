@@ -14,3 +14,10 @@ export const sendTemplateSchema = z.object({
 })
 
 export type SendTemplateBody = z.infer<typeof sendTemplateSchema>
+
+export const sendMarketingSchema = z.object({
+  store_id: z.coerce.number().int().positive(),
+  templateName: z.string().trim().min(1, 'Template name is required'),
+  languageCode: z.string().trim().min(2).max(10).optional(),
+  customer_ids: z.array(z.coerce.number().int().positive()).max(50).optional(),
+})

@@ -5,11 +5,15 @@ import * as revenuecatRepository from '../repositories/revenuecat.repository.js'
 import {
   formatSubscriptionDateOnly,
   normalizeSubscriptionDate,
+  planFromCheckout,
 } from '../../../shared/lib/subscription.js'
+import { areSilverGoldPlansReady } from '../../../shared/lib/plan-rollout.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 
-const BUSINESS_PRODUCT_IDS = new Set(['aishopy_business_monthly'])
-const BUSINESS_ENTITLEMENT = 'business'
+const SILVER_PRODUCT_IDS = new Set(['aishopy_silver_monthly'])
+const GOLD_PRODUCT_IDS = new Set(['aishopy_gold_monthly', 'aishopy_business_monthly'])
+const SILVER_ENTITLEMENT = 'silver'
+const GOLD_ENTITLEMENTS = new Set(['gold', 'business'])
 
 export type RevenueCatWebhookPayload = {
   api_version?: string
@@ -36,17 +40,21 @@ function expiresAtFromMs(expirationAtMs: number | null | undefined): string {
   if (expirationAtMs && Number.isFinite(expirationAtMs)) {
     return formatSubscriptionDateOnly(new Date(expirationAtMs))
   }
-  // Fallback: one month from today (should be rare)
   const d = new Date()
   d.setUTCMonth(d.getUTCMonth() + 1)
   return formatSubscriptionDateOnly(d)
 }
 
-function isBusinessEntitlement(event: RevenueCatWebhookPayload['event']): boolean {
-  if (event.product_id && BUSINESS_PRODUCT_IDS.has(event.product_id)) return true
-  if (event.entitlement_id === BUSINESS_ENTITLEMENT) return true
-  if (event.entitlement_ids?.includes(BUSINESS_ENTITLEMENT)) return true
-  return false
+function planFromRevenueCatEvent(
+  event: RevenueCatWebhookPayload['event']
+): 'silver' | 'gold' | 'business' | null {
+  if (event.product_id && SILVER_PRODUCT_IDS.has(event.product_id)) return 'silver'
+  if (event.product_id && GOLD_PRODUCT_IDS.has(event.product_id)) return 'gold'
+  if (event.entitlement_id === SILVER_ENTITLEMENT) return 'silver'
+  if (event.entitlement_id && GOLD_ENTITLEMENTS.has(event.entitlement_id)) return 'gold'
+  if (event.entitlement_ids?.includes(SILVER_ENTITLEMENT)) return 'silver'
+  if (event.entitlement_ids?.some((id) => GOLD_ENTITLEMENTS.has(id))) return 'gold'
+  return null
 }
 
 function storeIdFromAttributes(
@@ -96,7 +104,17 @@ export async function processRevenueCatWebhook(
     return
   }
 
-  if (!isBusinessEntitlement(event)) {
+  const detectedPlan = planFromRevenueCatEvent(event)
+  const silverGoldReady = await areSilverGoldPlansReady()
+  const paidPlan =
+    detectedPlan == null
+      ? null
+      : !silverGoldReady
+        ? 'business'
+        : detectedPlan === 'business'
+          ? 'gold'
+          : detectedPlan
+  if (!paidPlan) {
     await revenuecatRepository.markRevenueCatEventProcessed({
       eventId: event.id,
       eventType: event.type,
@@ -130,7 +148,7 @@ export async function processRevenueCatWebhook(
           provider_order_id: providerOrderId,
           amount: event.price ?? 0,
           currency: event.currency ?? 'USD',
-          plan: 'business',
+          plan: paidPlan,
         })
         await checkoutRepository.updateCheckout(checkout.id, {
           status: 'paid',
@@ -147,7 +165,7 @@ export async function processRevenueCatWebhook(
         })
       }
 
-      await storeRepository.activateBusinessSubscription(store.id, expiresAt)
+      await storeRepository.activateStoreSubscription(store.id, expiresAt, paidPlan)
       break
     }
     case 'EXPIRATION':
@@ -156,10 +174,16 @@ export async function processRevenueCatWebhook(
       break
     }
     case 'CANCELLATION':
-      // Access continues until expiration_at_ms; EXPIRATION webhook revokes later.
       if (event.expiration_at_ms) {
         const expiresAt = normalizeSubscriptionDate(expiresAtFromMs(event.expiration_at_ms))
-        await storeRepository.activateBusinessSubscription(store.id, expiresAt)
+        await storeRepository.activateStoreSubscription(
+          store.id,
+          expiresAt,
+          planFromCheckout(
+            store.subscription_plan === 'silver' ? 'silver' : paidPlan,
+            silverGoldReady
+          )
+        )
       }
       break
     default:

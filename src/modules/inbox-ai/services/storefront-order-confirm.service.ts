@@ -1,4 +1,4 @@
-import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
+import { hasAiAccess, hasPremiumAccess } from '../../../shared/lib/subscription.js'
 import { isCustomerMessagingWindowOpen } from '../../../shared/lib/session-window.js'
 import {
   isPlaceholderNumber,
@@ -77,7 +77,10 @@ async function markWhatsAppConfirmSent(order: Order): Promise<void> {
 }
 
 function canAutoReply(store: Store, conversation: WhatsAppConversation): boolean {
-  if (!hasPremiumAccess(store) || !store.ai_auto_reply_enabled) return false
+  if (!hasPremiumAccess(store)) return false
+  const aiOn = hasAiAccess(store) && store.ai_auto_reply_enabled === true
+  const presetOn = store.preset_replies_enabled === true
+  if (!aiOn && !presetOn) return false
   if (conversation.reply_mode === 'manual') return false
   return true
 }

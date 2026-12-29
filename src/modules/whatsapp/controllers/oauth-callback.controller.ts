@@ -2,6 +2,7 @@ import type { Request, Response } from 'express'
 import { asyncHandler } from '../../../shared/helpers/async-handler.js'
 import { env } from '../../../config/env.js'
 import { WHATSAPP_APP_AUTH_REDIRECT_URI } from '../services/embedded-signup.service.js'
+import { getEmbeddedSignupSession } from '../services/embedded-signup-session.service.js'
 
 function maskCode(code: string | undefined): string | null {
   if (!code) return null
@@ -67,6 +68,9 @@ export const metaOAuthCallback = asyncHandler(async (req: Request, res: Response
 
   const redirectQuery: Record<string, string> = { code }
   if (state) redirectQuery.state = state
+  const session = getEmbeddedSignupSession(state)
+  if (session?.wabaId) redirectQuery.waba_id = session.wabaId
+  if (session?.phoneNumberId) redirectQuery.phone_number_id = session.phoneNumberId
 
   console.info('[whatsapp][oauth-callback] redirecting', {
     hasCode: true,

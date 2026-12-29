@@ -121,7 +121,7 @@ async function requireOwnedStore(userId: string, storeId: number): Promise<Store
   const store = await storeStaffRepository.resolveOwnedStore(userId, storeId)
   await storeRepository.assertStoreOwner(store.id, userId)
   if (!hasPremiumAccess(store)) {
-    throw new AppError(403, 'Custom domain requires a Business plan', 'PREMIUM_REQUIRED')
+    throw new AppError(403, 'Custom domain requires a Silver or Gold plan', 'PREMIUM_REQUIRED')
   }
   return store
 }

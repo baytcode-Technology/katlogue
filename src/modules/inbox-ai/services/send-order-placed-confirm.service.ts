@@ -1,4 +1,4 @@
-import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
+import { hasAiAccess, hasPremiumAccess } from '../../../shared/lib/subscription.js'
 import type { Order, OrderItem } from '../../orders/types/order.types.js'
 import type { Store } from '../../stores/types/store.types.js'
 import * as instagramChatRepository from '../../instagram/repositories/instagram-chat.repository.js'
@@ -30,7 +30,10 @@ export async function sendOrderPlacedChatConfirm(input: {
     return
   }
 
-  if (!hasPremiumAccess(input.store) || !input.store.ai_auto_reply_enabled) return
+  if (!hasPremiumAccess(input.store)) return
+  const aiOn = hasAiAccess(input.store) && input.store.ai_auto_reply_enabled === true
+  const presetOn = input.store.preset_replies_enabled === true
+  if (!aiOn && !presetOn) return
 
   const ig = await instagramChatRepository.findConversationById({
     storeId: input.store.id,

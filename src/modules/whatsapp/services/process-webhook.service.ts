@@ -272,7 +272,7 @@ export async function processWhatsAppWebhook(body: unknown): Promise<void> {
         const aiWillReply =
           Boolean(result && msg.textBody?.trim() && result.saved.id) &&
           hasPremiumAccess(store) &&
-          store.ai_auto_reply_enabled === true &&
+          ((store.ai_auto_reply_enabled === true) || store.preset_replies_enabled === true) &&
           conversation?.reply_mode !== 'manual'
         void markAsRead({
           metaMessageId: msg.metaMessageId,

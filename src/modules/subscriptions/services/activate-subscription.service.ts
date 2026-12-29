@@ -1,6 +1,7 @@
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import * as checkoutRepository from '../repositories/subscription-checkout.repository.js'
-import { computeBusinessExpiry } from '../../../shared/lib/subscription.js'
+import { computeBusinessExpiry, planFromCheckout } from '../../../shared/lib/subscription.js'
+import { areSilverGoldPlansReady } from '../../../shared/lib/plan-rollout.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import { verifyPlatformPaymentSignature } from './platform-razorpay.service.js'
 import {
@@ -49,7 +50,12 @@ export async function activateSubscriptionFromCheckout(input: {
     period_expires_at: expiresAt,
   })
 
-  const updatedStore = await storeRepository.activateBusinessSubscription(checkout.store_id, expiresAt)
+  const silverGoldReady = await areSilverGoldPlansReady()
+  const updatedStore = await storeRepository.activateStoreSubscription(
+    checkout.store_id,
+    expiresAt,
+    planFromCheckout(checkout.plan, silverGoldReady)
+  )
   return { store: updatedStore }
 }
 
@@ -117,6 +123,19 @@ export async function activatePaddleTransaction(transactionId: string): Promise<
   if (!store) return
 
   const expiresAt = computeBusinessExpiry(store.subscription_expires_at)
+  const silverGoldReady = await areSilverGoldPlansReady()
+  const renewalPlan =
+    !silverGoldReady
+      ? store.subscription_plan === 'enterprise'
+        ? 'enterprise'
+        : 'business'
+      : store.subscription_plan === 'silver'
+        ? 'silver'
+        : store.subscription_plan === 'business'
+          ? 'business'
+          : 'gold'
+  const renewalAmount =
+    renewalPlan === 'silver' ? 14 : renewalPlan === 'business' ? 20 : 30
   let renewal
   try {
     renewal = await checkoutRepository.insertCheckout({
@@ -124,9 +143,9 @@ export async function activatePaddleTransaction(transactionId: string): Promise<
       owner_id: store.owner_id,
       provider: 'paddle',
       provider_order_id: transaction.id,
-      amount: 20,
+      amount: renewalAmount,
       currency: 'USD',
-      plan: 'business',
+      plan: renewalPlan,
     })
   } catch {
     const raced = await checkoutRepository.findCheckoutByProviderOrderId(transaction.id)
@@ -140,7 +159,7 @@ export async function activatePaddleTransaction(transactionId: string): Promise<
     paid_at: new Date().toISOString(),
     period_expires_at: expiresAt,
   })
-  await storeRepository.activateBusinessSubscription(store.id, expiresAt)
+  await storeRepository.activateStoreSubscription(store.id, expiresAt, renewalPlan)
 }
 
 export async function activateSubscriptionByProviderOrderId(input: {

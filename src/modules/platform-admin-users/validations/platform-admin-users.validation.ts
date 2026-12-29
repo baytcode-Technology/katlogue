@@ -8,7 +8,7 @@ export const listPlatformAdminUsersQuerySchema = z.object({
   hasStore: z.preprocess(emptyToUndefined, z.enum(['yes', 'no']).optional()),
   plan: z.preprocess(
     emptyToUndefined,
-    z.enum(['free', 'starter', 'business', 'enterprise']).optional()
+    z.enum(['free', 'starter', 'silver', 'gold', 'business', 'enterprise']).optional()
   ),
   signedAfter: z.preprocess(emptyToUndefined, z.enum(['7d', '30d', '90d']).optional()),
   sort: z.preprocess(emptyToUndefined, z.enum(['recent']).optional()).transform((v) => v ?? 'recent'),

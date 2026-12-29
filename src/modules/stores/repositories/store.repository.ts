@@ -89,6 +89,10 @@ export async function updateStore(storeId: number, patch: UpdateStoreInput): Pro
   if (patch.ai_system_prompt !== undefined) row.ai_system_prompt = patch.ai_system_prompt
   if (patch.ai_language !== undefined) row.ai_language = patch.ai_language
   if (patch.ai_auto_reply_enabled !== undefined) row.ai_auto_reply_enabled = patch.ai_auto_reply_enabled
+  if (patch.preset_replies_enabled !== undefined) {
+    const { areSilverGoldPlansReady } = await import('../../../shared/lib/plan-rollout.js')
+    if (await areSilverGoldPlansReady()) row.preset_replies_enabled = patch.preset_replies_enabled
+  }
   if (patch.ai_order_confirm_reply !== undefined) row.ai_order_confirm_reply = patch.ai_order_confirm_reply
   if (patch.ai_third_party_consent_at !== undefined) {
     row.ai_third_party_consent_at = patch.ai_third_party_consent_at
@@ -428,12 +432,16 @@ export async function incrementOrderCount(storeId: number): Promise<void> {
   }
 }
 
-export async function startBusinessTrial(storeId: number, expiresAt: string): Promise<Store | null> {
+export async function startBusinessTrial(
+  storeId: number,
+  expiresAt: string,
+  plan: Store['subscription_plan'] = 'business'
+): Promise<Store | null> {
   const now = new Date().toISOString()
   const { data, error } = await supabaseAdmin
     .from('stores')
     .update({
-      subscription_plan: 'business',
+      subscription_plan: plan,
       subscription_expires_at: expiresAt,
       subscription_trial_used_at: now,
       updated_at: now,
@@ -483,14 +491,15 @@ export async function findStoreByPaddleSubscriptionId(
   return (data as Store) ?? null
 }
 
-export async function activateBusinessSubscription(
+export async function activateStoreSubscription(
   storeId: number,
-  expiresAt: string
+  expiresAt: string,
+  plan: Store['subscription_plan'] = 'business'
 ): Promise<Store> {
   const { data, error } = await supabaseAdmin
     .from('stores')
     .update({
-      subscription_plan: 'business',
+      subscription_plan: plan,
       subscription_expires_at: expiresAt,
       updated_at: new Date().toISOString(),
     })
@@ -503,6 +512,13 @@ export async function activateBusinessSubscription(
   }
 
   return data as Store
+}
+
+export async function activateBusinessSubscription(
+  storeId: number,
+  expiresAt: string
+): Promise<Store> {
+  return activateStoreSubscription(storeId, expiresAt, 'business')
 }
 
 export async function downgradeStoreToStarter(storeId: number): Promise<Store> {

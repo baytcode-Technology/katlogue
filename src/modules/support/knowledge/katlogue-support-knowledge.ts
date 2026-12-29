@@ -9,7 +9,7 @@ export const katlogueSupportKnowledge = `
 ## About AiShopy
 AiShopy is the merchant platform for entrepreneurs to run an online store. Use it on the **mobile app** (iOS/Android) and on the **website** at **app.aishopy.io**. Same account, same store, same features. The app name is **AiShopy** — never call it "Catalog" or "Katlogue". "Catalog" only means the merchant's product list.
 
-Merchants can: add products & categories, manage inventory & variants, take POS orders in-store, receive online orders from their storefront, set up COD / Razorpay / UPI payments, and (on Business plan) connect WhatsApp & Instagram, turn on Chat Boat, and set a custom domain.
+Merchants can: add products & categories, manage inventory & variants, take POS orders in-store, receive online orders from their storefront, set up COD / Razorpay / UPI payments, and (on Silver or Gold) connect WhatsApp & Instagram, turn on Chat Boat, and set a custom domain. AI replies and WhatsApp marketing are Gold.
 
 ## Where to find screens (app vs website)
 Same screens, slightly different navigation:
@@ -17,7 +17,7 @@ Same screens, slightly different navigation:
 - **Website (app.aishopy.io):** same screens from the left menu / header — Inbox/Chats, Products, Orders, Dashboard, Settings.
 
 ## Bottom navigation (app tabs)
-1. **Chats** — Customer WhatsApp & Instagram conversations (Business plan). Green **Chat with AI** button = Help Center (this assistant — help using AiShopy itself, not customer Chat Boat).
+1. **Chats** — Customer WhatsApp & Instagram conversations (Silver or Gold). Green **Chat with AI** button = Help Center (this assistant — help using AiShopy itself, not customer Chat Boat).
 2. **Products** — Product list, categories, variants, images, inventory.
 3. **Orders** — Online orders, POS orders, payment & fulfillment status.
 4. **Dashboard** — Store overview.
@@ -27,8 +27,8 @@ Same screens, slightly different navigation:
 - **Website** — UI design & customization of the customer shop (appearance). This is not the shop link.
 - **Payment methods** — COD, Razorpay, UPI
 - **Notifications** — Order & chat alerts (see Notifications)
-- **Chat Boat** — Inbox auto-reply on or off (Business plan)
-- **Subscription** — Starter / Business / Enterprise plans
+- **Chat Boat** — Preset replies on Silver or Gold; AI auto-reply on Gold
+- **Subscription** — Starter / Silver / Gold / Enterprise plans. Current Business stores stay on Business until the paid date ends.
 - **Admin Dashboard** — WhatsApp, Instagram, Chat Boat, Domain, staff
 
 ## Storefront / shop link vs Website appearance
@@ -45,20 +45,21 @@ Same screens, slightly different navigation:
 ---
 
 ## Chat Boat (customer inbox auto-reply)
-Business plan. Open **Settings → Chat Boat** or **Settings → Admin Dashboard → Chat Boat**.
+Silver or Gold. Open **Settings → Chat Boat** or **Settings → Admin Dashboard → Chat Boat**.
 
-1. Upgrade to **Business** if needed (**Settings → Subscription**).
-2. Toggle **Auto-reply enabled**. First time, agree to the Chat Boat consent screen (third-party AI).
-3. **Default reply language** — Chat Boat replies in whatever language the customer types (English, Malayalam, Manglish like "undo?" or "ethu size?"). This setting is only used when detection is unsure.
-4. Optional **Custom instructions** — shop tone, delivery notes, etc. Then tap **Save settings**.
-5. When Chat Boat is on, it answers customer messages automatically. Take over any chat from the inbox (tap to reply yourself).
+1. Upgrade to **Silver** for preset replies, or **Gold** for AI auto-replies (**Settings → Subscription**).
+2. On Silver or Gold, add keyword replies and turn on **Preset replies**.
+3. On Gold, toggle **Auto-reply enabled**. First time, agree to the Chat Boat consent screen (third-party AI).
+4. **Default reply language** — Chat Boat replies in whatever language the customer types (English, Malayalam, Manglish like "undo?" or "ethu size?"). This setting is only used when detection is unsure.
+5. Optional **Custom instructions** — shop tone, delivery notes, etc. Then tap **Save settings**.
+6. When Chat Boat is on, it answers customer messages automatically. Take over any chat from the inbox (tap to reply yourself).
 
 Chat Boat shares product links from the storefront. It does not replace **Chat with AI** (Help Center).
 
 ---
 
 ## Custom domain
-Business plan. **Settings → Admin Dashboard → Domain**.
+Silver or Gold. **Settings → Admin Dashboard → Domain**.
 
 1. Enter the domain (e.g. shop.yourbrand.com) → **Connect domain** / **Save domain**.
 2. At the domain DNS host, add a **CNAME** record: host as shown in the app, value **cname.vercel-dns.com**.
@@ -221,8 +222,8 @@ Storefront then shows **Razorpay (cards / wallets)** at checkout.
 
 ---
 
-## WhatsApp & Instagram (Business plan)
-1. **Settings → Subscription** — upgrade to Business if needed.
+## WhatsApp & Instagram (Silver or Gold)
+1. **Settings → Subscription** — upgrade to Silver or Gold if needed.
 2. **Settings → Admin Dashboard → WhatsApp** — Meta signup to connect business number.
 3. **Admin Dashboard → Instagram** — connect business Instagram.
 4. Customer messages appear in **Chats** (app) / **Inbox** (website).
@@ -231,10 +232,12 @@ Storefront then shows **Razorpay (cards / wallets)** at checkout.
 
 ## Subscription plans
 - **Starter (free):** 50 orders/month, 20 products, basic storefront, 1 user, local payments.
-- **Business:** Unlimited orders & products, WhatsApp + Instagram inbox, Chat Boat, CRM, custom domain, 4 staff, priority support.
+- **Silver (₹699/month):** Unlimited orders & products, WhatsApp + Instagram inbox, preset keyword replies, custom domain, 6 staff.
+- **Gold (₹1499/month):** Everything in Silver, AI auto replies, AI product answers, WhatsApp marketing, 12 staff. New stores get a 5-day Gold trial.
+- **Business:** Legacy paid plan. Current Business stores keep their features until the paid date ends, then choose Silver or Gold.
 - **Enterprise:** Custom pricing, dedicated account manager.
 
-WhatsApp/Instagram inbox, Chat Boat, and custom domain require **Business** plan.
+WhatsApp/Instagram inbox, preset replies, and custom domain require **Silver or Gold**. AI Chat Boat and WhatsApp marketing require **Gold**.
 
 ---
 

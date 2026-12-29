@@ -77,6 +77,8 @@ export const env = {
   PADDLE: {
     API_KEY: optionalEnv('PADDLE_API_KEY'),
     PRICE_ID: optionalEnv('PADDLE_PRICE_ID'),
+    PRICE_ID_SILVER: optionalEnv('PADDLE_PRICE_ID_SILVER'),
+    PRICE_ID_GOLD: optionalEnv('PADDLE_PRICE_ID_GOLD') ?? optionalEnv('PADDLE_PRICE_ID'),
     ENVIRONMENT: optionalEnv('PADDLE_ENVIRONMENT') === 'live' ? 'live' : 'sandbox',
     WEBHOOK_SECRET: optionalEnv('PADDLE_WEBHOOK_SECRET'),
   },
@@ -114,7 +116,9 @@ export function isPlatformRazorpayConfigured(): boolean {
 }
 
 export function isPaddleConfigured(): boolean {
-  return Boolean(env.PADDLE.API_KEY && env.PADDLE.PRICE_ID)
+  return Boolean(
+    env.PADDLE.API_KEY && (env.PADDLE.PRICE_ID_GOLD || env.PADDLE.PRICE_ID_SILVER || env.PADDLE.PRICE_ID)
+  )
 }
 
 export function paddleApiBaseUrl(): string {

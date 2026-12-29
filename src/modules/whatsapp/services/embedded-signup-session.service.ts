@@ -36,6 +36,12 @@ export function parseEmbeddedSignupState(state: string): { storeId: number; nonc
   }
 }
 
+function readAssetId(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  if (typeof value === 'string' && value.trim()) return value.trim()
+  return null
+}
+
 function pruneExpiredSessions(): void {
   const cutoff = Date.now() - SESSION_TTL_MS
   for (const [key, session] of sessions) {
@@ -102,19 +108,14 @@ export function recordEmbeddedSignupEvent(input: {
   })
 
   if (type === 'WA_EMBEDDED_SIGNUP') {
-    const dataObj = data as Record<string, unknown>
+    const dataObj = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
+    const wabaIds = Array.isArray(dataObj.waba_ids) ? dataObj.waba_ids : []
     const wabaFromData =
-      typeof dataObj.waba_id === 'string'
-        ? dataObj.waba_id
-        : typeof dataObj.wabaId === 'string'
-          ? dataObj.wabaId
-          : null
+      readAssetId(dataObj.waba_id) ??
+      readAssetId(dataObj.wabaId) ??
+      readAssetId(wabaIds[0])
     const phoneFromData =
-      typeof dataObj.phone_number_id === 'string'
-        ? dataObj.phone_number_id
-        : typeof dataObj.phoneNumberId === 'string'
-          ? dataObj.phoneNumberId
-          : null
+      readAssetId(dataObj.phone_number_id) ?? readAssetId(dataObj.phoneNumberId)
 
     if (wabaFromData) session.wabaId = wabaFromData
     if (phoneFromData) session.phoneNumberId = phoneFromData

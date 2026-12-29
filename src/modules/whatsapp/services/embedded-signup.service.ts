@@ -231,8 +231,15 @@ export async function inspectAccessToken(accessToken: string): Promise<AccessTok
 
     const wabaIds: string[] = []
     for (const entry of tokenData.granular_scopes ?? []) {
-      if (entry.scope === 'whatsapp_business_management' && entry.target_ids?.[0]) {
-        wabaIds.push(String(entry.target_ids[0]))
+      if (
+        (entry.scope === 'whatsapp_business_management' ||
+          entry.scope === 'whatsapp_business_messaging') &&
+        entry.target_ids?.length
+      ) {
+        for (const targetId of entry.target_ids) {
+          const id = String(targetId).trim()
+          if (id && !wabaIds.includes(id)) wabaIds.push(id)
+        }
       }
     }
 

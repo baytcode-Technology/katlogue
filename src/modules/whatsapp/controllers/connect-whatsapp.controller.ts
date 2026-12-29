@@ -18,6 +18,8 @@ import {
 
   buildMetaOAuthUrl,
 
+  buildWhatsAppOAuthLaunchUrl,
+
   WHATSAPP_APP_AUTH_REDIRECT_URI,
 
 } from '../services/embedded-signup.service.js'
@@ -84,11 +86,18 @@ export const connectWhatsApp = asyncHandler(async (req: Request, res: Response) 
 
 
 
-  /** Meta returns the WABA ID to the page that opened signup, so both clients start on that page. */
+  /**
+   * Web can keep the JS SDK bridge so Meta can post WABA IDs back to the opener.
+   * The mobile app opens a Custom Tab and waits for aishopyapp://, so it must use
+   * dialog/oauth with redirect_uri. The new Meta success screen does not return
+   * through FB.login when that redirect is missing.
+   */
   const forWeb = req.query.client === 'web'
-  const url = env.META.EMBEDDED_SIGNUP_CONFIG_ID
-    ? `${buildEmbeddedSignupPageUrl({ state, apiBaseUrl })}${forWeb ? '&return=web' : ''}`
-    : buildMetaOAuthUrl({ state })
+  const url = !env.META.EMBEDDED_SIGNUP_CONFIG_ID
+    ? buildMetaOAuthUrl({ state })
+    : forWeb
+      ? `${buildEmbeddedSignupPageUrl({ state, apiBaseUrl })}&return=web`
+      : buildWhatsAppOAuthLaunchUrl({ state, apiBaseUrl })
 
 
 
@@ -139,7 +148,7 @@ export const connectWhatsApp = asyncHandler(async (req: Request, res: Response) 
     signupFlow: env.META.EMBEDDED_SIGNUP_CONFIG_ID
       ? forWeb
         ? 'embedded-signup-sdk-web'
-        : 'embedded-signup-sdk-app'
+        : 'oauth-launch-app'
       : 'oauth-dialog',
 
     launchUrlType,

@@ -3,6 +3,10 @@ import { asyncHandler } from '../../../shared/helpers/async-handler.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import { env } from '../../../config/env.js'
 import { buildEmbeddedSignupDialogUrl } from '../services/embedded-signup.service.js'
+import {
+  ensureEmbeddedSignupSession,
+  parseEmbeddedSignupState,
+} from '../services/embedded-signup-session.service.js'
 import { logSignupUrlClassification } from '../services/signup-url-classifier.js'
 
 /** Start OAuth from api.aishopy.io (allowed domain) → 302 to Meta dialog/oauth. */
@@ -14,6 +18,11 @@ export const metaOAuthLaunch = asyncHandler(async (req: Request, res: Response) 
 
   if (!env.META.EMBEDDED_SIGNUP_CONFIG_ID) {
     throw new AppError(503, 'Embedded Signup is not configured', 'META_ES_NOT_CONFIGURED')
+  }
+
+  const parsed = parseEmbeddedSignupState(state)
+  if (parsed) {
+    ensureEmbeddedSignupSession(state, parsed.storeId, parsed.nonce)
   }
 
   const metaUrl = buildEmbeddedSignupDialogUrl({ state })

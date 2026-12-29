@@ -47,7 +47,7 @@ function buildEmbeddedSignupBridgeHtml(input: {
 <body>
   <div class="card">
     <h1>Connect WhatsApp Business</h1>
-    <p>Tap the button below to open Meta Embedded Signup. If you use an existing WhatsApp Business app number, enter the verification code on your phone when prompted.</p>
+    <p>Tap the button below to open Meta Embedded Signup. If you use an existing WhatsApp Business app number, enter the verification code on your phone when prompted. On the last Meta screen, tap Continue to feature setup so AiShopy can finish the connection.</p>
     <div id="status" class="status">Loading Meta SDK…</div>
     <button id="launch" type="button" disabled>Continue with Meta</button>
     <p style="margin:16px 0 0"><a id="fallback" href="${input.oauthLaunchUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">Meta window did not open? Continue in this browser</a></p>
@@ -223,7 +223,7 @@ function buildEmbeddedSignupBridgeHtml(input: {
         if (loginStarted || esInProgress) {
           loginStarted = false;
           launchBtn.disabled = false;
-          setStatus('On the last Meta screen press Skip and finish setup. Closing that window with the X does not connect AiShopy.', true);
+          setStatus('On the last Meta screen tap Continue to feature setup. Closing that window with the X does not connect AiShopy.', true);
           return;
         }
 
@@ -257,6 +257,9 @@ function buildEmbeddedSignupBridgeHtml(input: {
           config_id: CONFIG_ID,
           response_type: 'code',
           override_default_response_type: true,
+          redirect_uri: OAUTH_CALLBACK,
+          fallback_redirect_uri: OAUTH_CALLBACK,
+          state: STATE,
           extras: {
             setup: {},
             version: 'v4',

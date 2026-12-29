@@ -5,6 +5,7 @@ import { AppError } from '../../../shared/errors/app.error.js'
 import { env } from '../../../config/env.js'
 import {
   ensureEmbeddedSignupSession,
+  getEmbeddedSignupSession,
   parseEmbeddedSignupState,
 } from '../services/embedded-signup-session.service.js'
 import { WHATSAPP_APP_AUTH_REDIRECT_URI } from '../services/embedded-signup.service.js'
@@ -19,6 +20,8 @@ function buildEmbeddedSignupBridgeHtml(input: {
   oauthCallbackUrl: string
   webReturnUrl: string
   oauthLaunchUrl: string
+  /** Ask for the number first so Meta's webhook can finish the connection without this page. */
+  askNumber: boolean
 }): string {
   const safe = (value: string) =>
     JSON.stringify(value).replace(/<\//g, '<\\/')
@@ -41,6 +44,12 @@ function buildEmbeddedSignupBridgeHtml(input: {
       background: #1877f2; color: #fff; font-size: 16px; font-weight: 600;
       cursor: pointer;
     }
+    label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+    input {
+      width: 100%; box-sizing: border-box; padding: 13px 14px; margin-bottom: 6px;
+      border: 1px solid #ccc; border-radius: 10px; font-size: 16px;
+    }
+    .hint { font-size: 13px; }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
     button.secondary { margin-top: 10px; background: #111; }
   </style>
@@ -50,9 +59,15 @@ function buildEmbeddedSignupBridgeHtml(input: {
     <h1>Connect WhatsApp Business</h1>
     <p>Tap Continue with Meta. Keep this AiShopy page open. On the last Meta screen tap Continue to feature setup, then return here if Meta opens WhatsApp Manager.</p>
     <div id="status" class="status">Loading Meta SDK…</div>
+    <form id="numberForm" style="display:none">
+      <label for="number">WhatsApp Business number</label>
+      <input id="number" type="tel" inputmode="tel" autocomplete="tel" placeholder="+91 98765 43210" required />
+      <p class="hint">Enter the same number you will connect in Meta, with country code.</p>
+      <button id="saveNumber" type="submit">Next</button>
+    </form>
     <button id="launch" type="button" disabled>Continue with Meta</button>
     <button id="returnApp" class="secondary" type="button" style="display:none">Return to AiShopy</button>
-    <p style="margin:16px 0 0"><a id="fallback" href="${input.oauthLaunchUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">Meta window did not open? Continue in this browser</a></p>
+    <p id="fallbackRow" style="margin:16px 0 0"><a id="fallback" href="${input.oauthLaunchUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">Meta window did not open? Continue in this browser</a></p>
   </div>
   <script>
     (function () {
@@ -65,7 +80,17 @@ function buildEmbeddedSignupBridgeHtml(input: {
       var APP_REDIRECT = ${safe(input.appRedirectUri)};
       var WEB_RETURN = ${safe(input.webReturnUrl)};
       var OAUTH_LAUNCH = ${safe(input.oauthLaunchUrl)};
+      var ASK_NUMBER = ${input.askNumber ? 'true' : 'false'};
+      /** Stands in for Meta's code once the server has already connected the store. */
+      var SERVER_CONNECTED = 'server-connected';
       var statusEl = document.getElementById('status');
+      var numberForm = document.getElementById('numberForm');
+      var numberInput = document.getElementById('number');
+      var saveNumberBtn = document.getElementById('saveNumber');
+      var fallbackRow = document.getElementById('fallbackRow');
+      var numberSaved = !ASK_NUMBER;
+      var serverTimer = null;
+      var serverPollEnds = 0;
       var launchBtn = document.getElementById('launch');
       var returnBtn = document.getElementById('returnApp');
       var sdkReady = false;
@@ -137,7 +162,37 @@ function buildEmbeddedSignupBridgeHtml(input: {
             if (body.data.wabaId) wabaId = String(body.data.wabaId);
             if (body.data.phoneNumberId) phoneNumberId = String(body.data.phoneNumberId);
             if (body.data.onboardingComplete) esFinishReceived = true;
+            if (body.data.connected) {
+              stopServerPolling();
+              stopWaiting();
+              authCode = SERVER_CONNECTED;
+              completeWithCode(authCode);
+            } else if (body.data.connectionError && !completing) {
+              loginStarted = false;
+              launchBtn.disabled = false;
+              setStatus(body.data.connectionError, true);
+            }
           }).catch(function () { /* best-effort */ });
+      }
+
+      function stopServerPolling() {
+        if (serverTimer) clearInterval(serverTimer);
+        serverTimer = null;
+      }
+
+      /** Meta's webhook can connect the store even when its tab never reports back here. */
+      function startServerPolling() {
+        if (!ASK_NUMBER) return;
+        serverPollEnds = Date.now() + 15 * 60 * 1000;
+        if (serverTimer) return;
+        serverTimer = setInterval(function () {
+          if (Date.now() > serverPollEnds) {
+            stopServerPolling();
+            setStatus('Meta has not confirmed this number yet. Reopen Connect WhatsApp in AiShopy to check, or try again.', true);
+            return;
+          }
+          if (!completing) void pollSession();
+        }, 3000);
       }
 
       function isFacebookOrigin(origin) {
@@ -241,7 +296,9 @@ function buildEmbeddedSignupBridgeHtml(input: {
             stopWaiting();
             loginStarted = false;
             launchBtn.disabled = false;
-            setStatus('Meta signup finished but no code yet. Tap Continue with Meta once more.', true);
+            if (!ASK_NUMBER) {
+              setStatus('Meta signup finished but no code yet. Tap Continue with Meta once more.', true);
+            }
           }
         }, 500);
       }
@@ -296,7 +353,11 @@ function buildEmbeddedSignupBridgeHtml(input: {
         if (loginStarted || esInProgress) {
           loginStarted = false;
           launchBtn.disabled = false;
-          setStatus('On the last Meta screen tap Continue to feature setup, then come back to this AiShopy page.', true);
+          if (ASK_NUMBER) {
+            setStatus('Finish all the steps in the Meta tab, then come back here. This page updates by itself.');
+          } else {
+            setStatus('On the last Meta screen tap Continue to feature setup, then come back to this AiShopy page.', true);
+          }
           waitForReturn();
           return;
         }
@@ -323,6 +384,7 @@ function buildEmbeddedSignupBridgeHtml(input: {
         stopWaiting();
         launchBtn.disabled = true;
         setStatus('Opening Meta Embedded Signup…');
+        startServerPolling();
 
         window.FB.login(handleLoginResponse, {
           config_id: CONFIG_ID,
@@ -339,6 +401,44 @@ function buildEmbeddedSignupBridgeHtml(input: {
           }
         });
       }
+
+      function showLaunchStep() {
+        numberForm.style.display = numberSaved ? 'none' : 'block';
+        launchBtn.style.display = numberSaved ? 'block' : 'none';
+        fallbackRow.style.display = numberSaved ? 'block' : 'none';
+        if (sdkReady) {
+          setStatus(numberSaved
+            ? 'Tap Continue with Meta to start signup.'
+            : 'First enter the number you are connecting.');
+        }
+      }
+
+      numberForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveNumberBtn.disabled = true;
+        fetch(API_BASE + '/api/whatsapp/embedded-signup/number', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: STATE, number: numberInput.value })
+        }).then(function (res) {
+          return res.json().then(function (body) {
+            if (!res.ok) throw new Error((body && body.error && body.error.message) || 'Could not save the number.');
+            numberSaved = true;
+            showLaunchStep();
+            setStatus('Connecting +' + body.data.number + '. Tap Continue with Meta.');
+          });
+        }).catch(function (err) {
+          setStatus(err.message || 'Could not save the number. Check your internet and try again.', true);
+        }).then(function () {
+          saveNumberBtn.disabled = false;
+        });
+      });
+
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && serverTimer && !completing) void pollSession();
+      });
+
+      showLaunchStep();
 
       launchBtn.addEventListener('click', function () {
         if (!window.FB) {
@@ -362,11 +462,12 @@ function buildEmbeddedSignupBridgeHtml(input: {
         });
         sdkReady = true;
         launchBtn.disabled = false;
-        setStatus('Tap Continue with Meta to start signup.');
+        showLaunchStep();
         var params = readQuery();
         var returnedCode = params.get('code');
         if (returnedCode) {
           authCode = returnedCode;
+          numberForm.style.display = 'none';
           setStatus('Meta returned to AiShopy — finishing connection…');
           waitForReturn();
         }
@@ -433,6 +534,10 @@ export const embeddedSignupPage = asyncHandler(async (req: Request, res: Respons
       ? `${env.WEB_APP_URL.replace(/\/$/, '')}/whatsapp-oauth`
       : ''
 
+  const askNumber = Boolean(
+    env.META.SYSTEM_USER_TOKEN && getEmbeddedSignupSession(state)?.trusted
+  )
+
   const oauthLaunchUrl = `${apiBaseUrl}/api/whatsapp/oauth/launch?state=${encodeURIComponent(state)}`
 
   console.info('[whatsapp][embedded-signup] bridge page served', {
@@ -456,6 +561,7 @@ export const embeddedSignupPage = asyncHandler(async (req: Request, res: Respons
         oauthCallbackUrl,
         webReturnUrl,
         oauthLaunchUrl,
+        askNumber,
       })
     )
 })

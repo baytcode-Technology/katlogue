@@ -97,7 +97,7 @@ export const connectWhatsApp = asyncHandler(async (req: Request, res: Response) 
 
   if (env.META.EMBEDDED_SIGNUP_CONFIG_ID) {
 
-    ensureEmbeddedSignupSession(state, storeId, nonce)
+    ensureEmbeddedSignupSession(state, storeId, nonce, { trusted: true })
 
   }
 

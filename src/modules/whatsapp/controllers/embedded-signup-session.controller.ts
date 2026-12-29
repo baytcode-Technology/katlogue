@@ -26,6 +26,8 @@ export const embeddedSignupSessionStatus = asyncHandler(async (req: Request, res
       onboardingComplete: session?.onboardingComplete ?? false,
       wabaId: session?.wabaId ?? null,
       phoneNumberId: session?.phoneNumberId ?? null,
+      connected: Boolean(session?.completed),
+      connectionError: session?.completionError ?? null,
     },
   })
 })

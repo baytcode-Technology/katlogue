@@ -8,32 +8,19 @@ import {
   exchangeCodeForAccessToken,
   fetchWabaFromAccessToken,
 } from '../services/embedded-signup.service.js'
-import { getEmbeddedSignupSession } from '../services/embedded-signup-session.service.js'
+import {
+  beginSignupCompletion,
+  endSignupCompletion,
+  getEmbeddedSignupSession,
+  waitForSignupCompletion,
+  type SignupCompletionResult,
+} from '../services/embedded-signup-session.service.js'
 import { onboardCoexistenceStore } from '../services/onboard-coexistence.service.js'
 import type { CompleteOnboardingBody } from '../validations/complete-onboarding.validation.js'
 
-export const completeOnboarding = asyncHandler(async (req: Request, res: Response) => {
-  if (!req.authUser) throw new AppError(401, 'Unauthorized', 'UNAUTHORIZED')
-
-  const body = req.body as CompleteOnboardingBody
+async function exchangeCodeAndOnboard(body: CompleteOnboardingBody): Promise<SignupCompletionResult> {
   const { storeId, code, state } = body
   let { wabaId, phoneNumberId } = body
-
-  console.info('[whatsapp][complete-onboarding] START', {
-    storeId,
-    hasWabaId: Boolean(wabaId),
-    phoneNumberId: phoneNumberId ?? null,
-    hasState: Boolean(state),
-    codeLength: code?.length ?? 0,
-    userId: req.authUser.id,
-    configuredRedirectUri: env.META.OAUTH_REDIRECT_URI ?? null,
-  })
-
-  await storeRepository.assertStoreOwner(storeId, req.authUser.id)
-
-  const store = await storeRepository.findStoreById(storeId)
-  if (!store) throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
-  assertPremiumAccess(store)
 
   let esSession = getEmbeddedSignupSession(state)
   if (state && (!wabaId || !phoneNumberId)) {
@@ -88,12 +75,68 @@ export const completeOnboarding = asyncHandler(async (req: Request, res: Respons
     )
   }
 
-  const result = await onboardCoexistenceStore({
+  return onboardCoexistenceStore({ storeId, token, wabaId, phoneNumberId })
+}
+
+export const completeOnboarding = asyncHandler(async (req: Request, res: Response) => {
+  if (!req.authUser) throw new AppError(401, 'Unauthorized', 'UNAUTHORIZED')
+
+  const body = req.body as CompleteOnboardingBody
+  const { storeId, code, state, wabaId, phoneNumberId } = body
+
+  console.info('[whatsapp][complete-onboarding] START', {
     storeId,
-    token,
-    wabaId,
-    phoneNumberId,
+    hasWabaId: Boolean(wabaId),
+    phoneNumberId: phoneNumberId ?? null,
+    hasState: Boolean(state),
+    codeLength: code?.length ?? 0,
+    userId: req.authUser.id,
+    configuredRedirectUri: env.META.OAUTH_REDIRECT_URI ?? null,
   })
+
+  await storeRepository.assertStoreOwner(storeId, req.authUser.id)
+
+  const store = await storeRepository.findStoreById(storeId)
+  if (!store) throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
+  assertPremiumAccess(store)
+
+  // Meta's webhook, or an earlier call with the same state, may already be connecting this store.
+  const stateSession = getEmbeddedSignupSession(state)
+  const session =
+    stateSession && Number(stateSession.storeId) === Number(storeId) ? stateSession : null
+
+  if (session) {
+    await waitForSignupCompletion(session, 25_000)
+    if (session.completed) {
+      console.info('[whatsapp][complete-onboarding] already connected', { storeId })
+      res.status(200).json({
+        success: true,
+        message: 'WhatsApp connected successfully',
+        data: session.completed,
+      })
+      return
+    }
+    if (!beginSignupCompletion(session, 'browser')) {
+      throw new AppError(
+        409,
+        'WhatsApp is still connecting. Reopen Connect WhatsApp in a minute.',
+        'WHATSAPP_CONNECT_IN_PROGRESS'
+      )
+    }
+  }
+
+  let result: SignupCompletionResult
+  try {
+    result = await exchangeCodeAndOnboard(body)
+  } catch (err) {
+    if (session) {
+      endSignupCompletion(session, {
+        error: err instanceof AppError ? err.message : 'AiShopy could not finish the connection.',
+      })
+    }
+    throw err
+  }
+  if (session) endSignupCompletion(session, { result })
 
   console.info('[whatsapp][complete-onboarding] SUCCESS', {
     storeId: result.storeId,

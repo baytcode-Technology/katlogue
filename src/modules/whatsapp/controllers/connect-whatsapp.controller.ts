@@ -18,8 +18,6 @@ import {
 
   buildMetaOAuthUrl,
 
-  buildWhatsAppOAuthLaunchUrl,
-
   WHATSAPP_APP_AUTH_REDIRECT_URI,
 
 } from '../services/embedded-signup.service.js'
@@ -86,14 +84,11 @@ export const connectWhatsApp = asyncHandler(async (req: Request, res: Response) 
 
 
 
-  /** Website uses FB.login. Phones cannot receive that message, so they keep the OAuth redirect. */
+  /** Meta returns the WABA ID to the page that opened signup, so both clients start on that page. */
   const forWeb = req.query.client === 'web'
-  const url =
-    env.META.EMBEDDED_SIGNUP_CONFIG_ID && forWeb
-      ? `${buildEmbeddedSignupPageUrl({ state, apiBaseUrl })}&return=web`
-      : env.META.EMBEDDED_SIGNUP_CONFIG_ID
-        ? buildWhatsAppOAuthLaunchUrl({ state, apiBaseUrl })
-        : buildMetaOAuthUrl({ state })
+  const url = env.META.EMBEDDED_SIGNUP_CONFIG_ID
+    ? `${buildEmbeddedSignupPageUrl({ state, apiBaseUrl })}${forWeb ? '&return=web' : ''}`
+    : buildMetaOAuthUrl({ state })
 
 
 
@@ -141,11 +136,11 @@ export const connectWhatsApp = asyncHandler(async (req: Request, res: Response) 
 
     storeId,
 
-    signupFlow: forWeb
-      ? 'embedded-signup-sdk'
-      : env.META.EMBEDDED_SIGNUP_CONFIG_ID
-        ? 'oauth-launch-redirect'
-        : 'oauth-dialog',
+    signupFlow: env.META.EMBEDDED_SIGNUP_CONFIG_ID
+      ? forWeb
+        ? 'embedded-signup-sdk-web'
+        : 'embedded-signup-sdk-app'
+      : 'oauth-dialog',
 
     launchUrlType,
 

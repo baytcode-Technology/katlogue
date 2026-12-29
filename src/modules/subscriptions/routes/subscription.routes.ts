@@ -12,6 +12,7 @@ import { getSubscriptionCheckoutStatus } from '../controllers/get-checkout-statu
 import { syncAppleSubscription } from '../controllers/sync-apple-subscription.controller.js'
 import { revenueCatWebhook } from '../controllers/revenuecat-webhook.controller.js'
 import {
+  subscriptionCheckoutQuerySchema,
   verifyPaddleSubscriptionSchema,
   verifySubscriptionPaymentSchema,
 } from '../validations/subscription.validation.js'
@@ -30,7 +31,7 @@ subscriptionRoutes.get(
 subscriptionRoutes.post(
   '/checkout',
   requireAuth,
-  validateQuery(requiredStoreQuerySchema),
+  validateQuery(subscriptionCheckoutQuerySchema),
   createSubscriptionCheckout
 )
 subscriptionRoutes.post(

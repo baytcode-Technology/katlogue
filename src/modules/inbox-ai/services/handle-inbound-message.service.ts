@@ -1,4 +1,5 @@
-import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
+import { hasAiAccess, hasPremiumAccess } from '../../../shared/lib/subscription.js'
+import { findPresetReplyForStore } from './match-preset-reply.service.js'
 import {
   markAsRead,
   resolveStoreWhatsAppCredentials,
@@ -86,7 +87,9 @@ async function loadReplyContext(input: HandleInboundInboxAiInput): Promise<Reply
   const store = await storeRepository.findStoreById(input.storeId)
   if (!store) return null
   if (!hasPremiumAccess(store)) return null
-  if (!store.ai_auto_reply_enabled) return null
+  const aiOn = hasAiAccess(store) && store.ai_auto_reply_enabled === true
+  const presetOn = store.preset_replies_enabled === true
+  if (!aiOn && !presetOn) return null
 
   const conversation =
     input.channel === 'whatsapp'
@@ -191,14 +194,18 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
       })
     )
 
+    const aiOn = hasAiAccess(store) && store.ai_auto_reply_enabled === true
+
     if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
-      const handled = await handleWhatsAppCheckoutText({
-        store,
-        conversation,
-        text,
-        recentMessages,
-      })
-      if (handled) return
+      if (aiOn) {
+        const handled = await handleWhatsAppCheckoutText({
+          store,
+          conversation,
+          text,
+          recentMessages,
+        })
+        if (handled) return
+      }
 
       const confirmReply = await replyToStorefrontOrderConfirm({
         store,
@@ -206,12 +213,43 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
         text,
       })
       if (confirmReply) {
-        await deliverPlainText(input, store, conversation, confirmReply.message)
+        if (aiOn) {
+          await deliverPlainText(input, store, conversation, confirmReply.message)
+        } else {
+          await sendAutoReplyWhatsAppText({
+            storeId: input.storeId,
+            conversationId: input.conversationId,
+            customerWaNumber: conversation.customer_wa_number,
+            message: confirmReply.message,
+          })
+        }
         if (confirmReply.orderId) {
           await markStorefrontOrderConfirmSent(confirmReply.orderId)
         }
         return
       }
+    }
+
+    if (!aiOn) {
+      if (!store.preset_replies_enabled) return
+      const preset = await findPresetReplyForStore(input.storeId, text)
+      if (!preset) return
+      if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
+        await sendAutoReplyWhatsAppText({
+          storeId: input.storeId,
+          conversationId: input.conversationId,
+          customerWaNumber: conversation.customer_wa_number,
+          message: preset,
+        })
+      } else if ('customer_ig_id' in conversation) {
+        await sendAutoReplyInstagramText({
+          storeId: input.storeId,
+          conversationId: input.conversationId,
+          customerIgId: conversation.customer_ig_id,
+          message: preset,
+        })
+      }
+      return
     }
 
     if (shouldSkipAutomatedInbound(text, recentMessages)) {

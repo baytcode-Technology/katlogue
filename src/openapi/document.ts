@@ -48,10 +48,10 @@ export function buildOpenApiDocument() {
       { name: 'WhatsApp', description: 'WhatsApp Cloud API integration (merchant)' },
       { name: 'Instagram', description: 'Instagram DM integration (merchant)' },
       { name: 'Payments', description: 'Merchant payment method configuration (COD, Razorpay, UPI)' },
-      { name: 'Subscriptions', description: 'Platform subscription billing (Business plan)' },
+      { name: 'Subscriptions', description: 'Platform subscription billing (Silver and Gold plans)' },
       { name: 'Industries', description: 'Store industry picker options' },
       { name: 'Webhooks', description: 'Server-to-server webhooks (Razorpay, Meta)' },
-      { name: 'Public', description: 'Storefront (guest) — no auth; requires store context via subdomain or `X-Store-Slug`. Active Business/Enterprise stores are always available. Starter and expired premium stores remain available until **both** free limits are reached (20 products and 50 orders in the current calendar month), then all public routes return `403` with code `STOREFRONT_LIMIT_REACHED`.' },
+      { name: 'Public', description: 'Storefront (guest) — no auth; requires store context via subdomain or `X-Store-Slug`. Active Silver, Gold, Business, and Enterprise stores are always available. Starter and expired premium stores remain available until **both** free limits are reached (20 products and 50 orders in the current calendar month), then all public routes return `403` with code `STOREFRONT_LIMIT_REACHED`.' },
     ],
     components: {
       securitySchemes: {
@@ -751,8 +751,8 @@ export function buildOpenApiDocument() {
             is_active: { type: 'boolean', example: true },
             subscription_plan: {
               type: 'string',
-              enum: ['starter', 'business', 'enterprise'],
-              example: 'business',
+              enum: ['starter', 'silver', 'gold', 'business', 'enterprise'],
+              example: 'gold',
             },
             subscription_expires_at: {
               type: 'string',
@@ -828,12 +828,12 @@ export function buildOpenApiDocument() {
             checkout_id: { $ref: '#/components/schemas/EntityId' },
             key_id: { type: 'string', description: 'Platform Razorpay key for WebView checkout' },
             order_id: { type: 'string', example: 'order_...' },
-            amount: { type: 'integer', description: 'Amount in minor units (paise/cents)', example: 99900 },
+            amount: { type: 'integer', description: 'Amount in minor units (paise/cents)', example: 149900 },
             currency: { type: 'string', enum: ['INR', 'USD'], example: 'INR' },
-            plan: { type: 'string', enum: ['business'], example: 'business' },
+            plan: { type: 'string', enum: ['silver', 'gold'], example: 'gold' },
             store_name: { type: 'string', example: 'My Shop' },
             is_trial: { type: 'boolean', example: false },
-            regular_amount: { type: 'number', example: 999, description: 'Full monthly price in major units' },
+            regular_amount: { type: 'number', example: 1499, description: 'Full monthly price in major units' },
           },
         },
         SubscriptionPricingData: {
@@ -841,13 +841,22 @@ export function buildOpenApiDocument() {
           properties: {
             trial_eligible: { type: 'boolean', example: true },
             currency: { type: 'string', enum: ['INR', 'USD'], example: 'INR' },
-            charge_amount: { type: 'number', example: 999 },
-            charge_minor_units: { type: 'integer', example: 99900 },
-            regular_amount: { type: 'number', example: 999 },
-            regular_minor_units: { type: 'integer', example: 99900 },
+            charge_amount: { type: 'number', example: 1499 },
+            charge_minor_units: { type: 'integer', example: 149900 },
+            regular_amount: { type: 'number', example: 1499 },
+            regular_minor_units: { type: 'integer', example: 149900 },
             is_trial: { type: 'boolean', example: true },
-            price_label: { type: 'string', example: '14 days free' },
-            compare_at_label: { type: 'string', example: '₹999 / month' },
+            price_label: { type: 'string', example: '5 days free' },
+            compare_at_label: { type: 'string', example: '₹1499 / month' },
+            trial_days: { type: 'integer', example: 5 },
+            checkout_provider: { type: 'string', enum: ['razorpay', 'paddle'], example: 'razorpay' },
+            plans: {
+              type: 'object',
+              properties: {
+                silver: { type: 'object', additionalProperties: true },
+                gold: { type: 'object', additionalProperties: true },
+              },
+            },
           },
         },
         VerifySubscriptionPaymentBody: {
@@ -2077,9 +2086,9 @@ export function buildOpenApiDocument() {
       '/api/subscriptions/pricing': {
         get: {
           tags: ['Subscriptions'],
-          summary: 'Get Business plan pricing for current store',
+          summary: 'Get Silver and Gold pricing for current store',
           description:
-            'Returns trial eligibility and display labels. A store that has never paid and never started a trial can start 14 days of Business at no charge. The paid price is always ₹999 / month in India and $20 / month elsewhere.',
+            'Returns trial eligibility and display labels. A store that has never paid and never started a trial can start 5 days of Gold at no charge. India prices are Silver ₹699 / month and Gold ₹1499 / month. Elsewhere the prices are Silver $14 / month and Gold $30 / month.',
           security: [{ bearerAuth: [] }],
           responses: {
             '200': {
@@ -2103,9 +2112,9 @@ export function buildOpenApiDocument() {
       '/api/subscriptions/trial': {
         post: {
           tags: ['Subscriptions'],
-          summary: 'Start the 14-day free Business trial',
+          summary: 'Start the 5-day free Gold trial',
           description:
-            'Sets the store to Business for 14 days with no charge. One trial per store. A store that already paid, or already used the trial, is not extended. iPhone uses the Apple introductory offer instead of this route.',
+            'Sets the store to Gold for 5 days with no charge. One trial per store. A store that already paid, or already used the trial, is not extended. iPhone uses the Apple introductory offer instead of this route.',
           security: [{ bearerAuth: [] }],
           responses: {
             '200': {
@@ -2121,7 +2130,7 @@ export function buildOpenApiDocument() {
                         type: 'object',
                         properties: {
                           started: { type: 'boolean', example: true },
-                          subscription_plan: { type: 'string', enum: ['business'] },
+                          subscription_plan: { type: 'string', enum: ['gold'] },
                           subscription_expires_at: { type: 'string', format: 'date', nullable: true },
                         },
                       },
@@ -2137,10 +2146,24 @@ export function buildOpenApiDocument() {
       '/api/subscriptions/checkout': {
         post: {
           tags: ['Subscriptions'],
-          summary: 'Create Business plan checkout session',
+          summary: 'Create Silver or Gold checkout session',
           description:
-            'Creates a Razorpay order using platform keys at the full monthly price: India ₹999 (99900 paise) or $20 (2000 cents). Returns data for mobile WebView checkout. The free trial is POST /api/subscriptions/trial and does not create a charge.',
+            'Creates a Razorpay order using platform keys at the full monthly price. India: Silver ₹699 (69900 paise) or Gold ₹1499 (149900 paise). Elsewhere: Silver $14 (1400 cents) or Gold $30 (3000 cents). Pass `plan=silver` or `plan=gold`. Missing plan defaults to Gold. Returns data for mobile WebView checkout. The free trial is POST /api/subscriptions/trial and does not create a charge.',
           security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'store_id',
+              in: 'query',
+              required: true,
+              schema: { $ref: '#/components/schemas/EntityId' },
+            },
+            {
+              name: 'plan',
+              in: 'query',
+              required: false,
+              schema: { type: 'string', enum: ['silver', 'gold'], example: 'gold' },
+            },
+          ],
           responses: {
             '200': {
               description: 'Checkout session created',
@@ -2167,7 +2190,7 @@ export function buildOpenApiDocument() {
           tags: ['Subscriptions'],
           summary: 'Verify Razorpay payment and activate subscription',
           description:
-            'Called by the mobile app after successful Razorpay checkout. Extends `subscription_expires_at` by one month and sets `subscription_plan` to `business`.',
+            'Called by the mobile app after successful Razorpay checkout. Extends `subscription_expires_at` by one month and sets `subscription_plan` to the checkout plan (`silver` or `gold`).',
           security: [{ bearerAuth: [] }],
           requestBody: {
             required: true,
@@ -2191,7 +2214,7 @@ export function buildOpenApiDocument() {
                         type: 'object',
                         properties: {
                           store: { $ref: '#/components/schemas/MerchantStore' },
-                          subscription_plan: { type: 'string', enum: ['business'] },
+                          subscription_plan: { type: 'string', enum: ['silver', 'gold'] },
                           subscription_expires_at: { type: 'string', format: 'date', nullable: true },
                         },
                       },
@@ -2270,7 +2293,7 @@ export function buildOpenApiDocument() {
           tags: ['Webhooks'],
           summary: 'Platform Razorpay webhook (subscription billing)',
           description:
-            'Configure in platform Razorpay dashboard. URL example: `https://your-api-host/api/webhooks/razorpay/platform`. Subscribe to `payment.captured`. Activates Business plan on successful payment.',
+            'Configure in platform Razorpay dashboard. URL example: `https://your-api-host/api/webhooks/razorpay/platform`. Subscribe to `payment.captured`. Activates the Silver or Gold plan on successful payment.',
           parameters: [
             {
               name: 'X-Razorpay-Signature',

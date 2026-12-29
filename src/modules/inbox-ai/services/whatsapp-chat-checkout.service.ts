@@ -1,4 +1,4 @@
-import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
+import { hasAiAccess } from '../../../shared/lib/subscription.js'
 import {
   buildStorefrontOrigin,
   buildStorefrontProductUrl,
@@ -661,7 +661,7 @@ export async function handleWhatsAppCheckoutImage(input: {
   mediaId: string
 }): Promise<void> {
   const store = await storeRepository.findStoreById(input.storeId)
-  if (!store || !hasPremiumAccess(store) || !store.ai_auto_reply_enabled) return
+  if (!store || !hasAiAccess(store) || !store.ai_auto_reply_enabled) return
 
   const conversation = await whatsappChatRepository.findConversationById({
     storeId: input.storeId,

@@ -15,14 +15,30 @@ type PaddleApiResponse<T> = {
   error?: { detail?: string; message?: string }
 }
 
-function assertPaddleConfigured(): { apiKey: string; priceId: string } {
+function paddlePriceId(plan: 'silver' | 'gold' | 'business'): string {
+  const priceId =
+    plan === 'silver'
+      ? env.PADDLE.PRICE_ID_SILVER
+      : plan === 'business'
+        ? env.PADDLE.PRICE_ID
+        : env.PADDLE.PRICE_ID_GOLD ?? env.PADDLE.PRICE_ID
+  if (!priceId) {
+    throw new AppError(
+      503,
+      `Paddle ${plan} price is not configured`,
+      'PADDLE_NOT_CONFIGURED'
+    )
+  }
+  return priceId
+}
+
+function assertPaddleConfigured(): { apiKey: string } {
   if (!isPaddleConfigured()) {
     throw new AppError(503, 'Paddle subscription billing is not configured', 'PADDLE_NOT_CONFIGURED')
   }
 
   return {
     apiKey: env.PADDLE.API_KEY!,
-    priceId: env.PADDLE.PRICE_ID!,
   }
 }
 
@@ -68,8 +84,10 @@ function mapTransaction(raw: {
 export async function createPaddleSubscriptionTransaction(input: {
   storeId: number
   ownerId: string
+  plan: 'silver' | 'gold' | 'business'
 }): Promise<PaddleTransaction> {
-  const { priceId } = assertPaddleConfigured()
+  assertPaddleConfigured()
+  const priceId = paddlePriceId(input.plan)
   const created = await paddleRequest<{
     id: string
     status: string
@@ -84,6 +102,7 @@ export async function createPaddleSubscriptionTransaction(input: {
       custom_data: {
         store_id: String(input.storeId),
         owner_id: input.ownerId,
+        plan: input.plan,
       },
     }),
   })

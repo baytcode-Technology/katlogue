@@ -1,7 +1,12 @@
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import * as storeStaffRepository from '../../stores/repositories/store-staff.repository.js'
 import * as checkoutRepository from '../repositories/subscription-checkout.repository.js'
-import { computeTrialExpiry } from '../../../shared/lib/subscription.js'
+import {
+  BUSINESS_TRIAL_DAYS,
+  GOLD_TRIAL_DAYS,
+  computeTrialExpiry,
+} from '../../../shared/lib/subscription.js'
+import { areSilverGoldPlansReady } from '../../../shared/lib/plan-rollout.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 
 export async function startSubscriptionTrial(ownerId: string, storeId: number) {
@@ -20,7 +25,12 @@ export async function startSubscriptionTrial(ownerId: string, storeId: number) {
     throw new AppError(409, 'This store is not eligible for a free trial', 'TRIAL_NOT_ELIGIBLE')
   }
 
-  const updated = await storeRepository.startBusinessTrial(store.id, computeTrialExpiry())
+  const silverGoldReady = await areSilverGoldPlansReady()
+  const updated = await storeRepository.startBusinessTrial(
+    store.id,
+    computeTrialExpiry(new Date(), silverGoldReady ? GOLD_TRIAL_DAYS : BUSINESS_TRIAL_DAYS),
+    silverGoldReady ? 'gold' : 'business'
+  )
   if (updated) {
     return { store: updated, started: true }
   }

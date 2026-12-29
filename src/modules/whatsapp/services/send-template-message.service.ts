@@ -8,6 +8,9 @@ import { normalizeWhatsAppNumber } from '../../../shared/utils/phone.js'
 
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 
+import { assertMarketingAccess, assertPremiumAccess } from '../../../shared/lib/subscription.js'
+import { areSilverGoldPlansReady } from '../../../shared/lib/plan-rollout.js'
+
 import {
 
   isWhatsAppReadyForStore,
@@ -110,6 +113,12 @@ export async function sendWhatsAppTemplateMessage(
 
       throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
 
+    }
+
+    if (await areSilverGoldPlansReady()) {
+      assertMarketingAccess(store)
+    } else {
+      assertPremiumAccess(store)
     }
 
     if (!isWhatsAppReadyForStore(store)) {

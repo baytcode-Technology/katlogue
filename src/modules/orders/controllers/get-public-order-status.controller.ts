@@ -15,6 +15,16 @@ function snapshotName(snapshot: Record<string, unknown>, key: 'product' | 'varia
   return typeof name === 'string' && name.trim() ? name : null
 }
 
+function snapshotNote(snapshot: Record<string, unknown>): string | null {
+  const note = snapshot.customer_note
+  return typeof note === 'string' && note.trim() ? note.trim() : null
+}
+
+function addressText(address: Record<string, unknown> | null, key: string): string | null {
+  const value = address?.[key]
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
 export const getPublicOrderStatus = asyncHandler(async (req: Request, res: Response) => {
   if (!req.store) {
     throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
@@ -56,8 +66,15 @@ export const getPublicOrderStatus = asyncHandler(async (req: Request, res: Respo
       promised_by: order.promised_by ?? null,
       tracking_number: order.tracking_number ?? null,
       whatsapp_confirm_sent: Boolean(orderWhatsAppConfirmSentAt(order)),
+      customer_name: addressText(shippingAddress, 'name'),
+      customer_phone:
+        addressText(shippingAddress, 'phone_number') ||
+        addressText(shippingAddress, 'whatsapp_number'),
+      currency: req.store.currency?.trim() || 'INR',
       subtotal: order.subtotal,
+      discount_amount: order.discount_amount,
       shipping_fee: order.shipping_fee,
+      tax_amount: order.tax_amount,
       total: order.total,
       items: items.map((item) => ({
         id: item.id,
@@ -66,6 +83,7 @@ export const getPublicOrderStatus = asyncHandler(async (req: Request, res: Respo
         total_price: item.total_price,
         product_name: snapshotName(item.snapshot ?? {}, 'product') ?? 'Item',
         variant_name: snapshotName(item.snapshot ?? {}, 'variant'),
+        customer_note: snapshotNote(item.snapshot ?? {}),
       })),
     },
   })

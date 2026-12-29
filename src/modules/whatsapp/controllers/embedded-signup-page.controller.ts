@@ -18,6 +18,7 @@ function buildEmbeddedSignupBridgeHtml(input: {
   appRedirectUri: string
   oauthCallbackUrl: string
   webReturnUrl: string
+  oauthLaunchUrl: string
 }): string {
   const safe = (value: string) =>
     JSON.stringify(value).replace(/<\//g, '<\\/')
@@ -49,6 +50,7 @@ function buildEmbeddedSignupBridgeHtml(input: {
     <p>Tap the button below to open Meta Embedded Signup. If you use an existing WhatsApp Business app number, enter the verification code on your phone when prompted.</p>
     <div id="status" class="status">Loading Meta SDK…</div>
     <button id="launch" type="button" disabled>Continue with Meta</button>
+    <p style="margin:16px 0 0"><a id="fallback" href="${input.oauthLaunchUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">Meta window did not open? Continue in this browser</a></p>
   </div>
   <script>
     (function () {
@@ -60,6 +62,7 @@ function buildEmbeddedSignupBridgeHtml(input: {
       var OAUTH_CALLBACK = ${safe(input.oauthCallbackUrl)};
       var APP_REDIRECT = ${safe(input.appRedirectUri)};
       var WEB_RETURN = ${safe(input.webReturnUrl)};
+      var OAUTH_LAUNCH = ${safe(input.oauthLaunchUrl)};
       var statusEl = document.getElementById('status');
       var launchBtn = document.getElementById('launch');
       var sdkReady = false;
@@ -69,10 +72,35 @@ function buildEmbeddedSignupBridgeHtml(input: {
       var authCode = null;
       var completing = false;
       var waitTimer = null;
+      var wabaId = null;
+      var phoneNumberId = null;
+      var finishPosted = null;
 
       function setStatus(text, isError) {
         statusEl.textContent = text;
         statusEl.className = isError ? 'status error' : 'status';
+      }
+
+      function readAssetId(value) {
+        if (typeof value === 'number' && isFinite(value)) return String(value);
+        if (typeof value === 'string' && value.trim()) return value.trim();
+        return null;
+      }
+
+      function captureAssets(payload) {
+        var data = payload && payload.data && typeof payload.data === 'object' ? payload.data : payload;
+        if (!data || typeof data !== 'object') return;
+        var waba = readAssetId(data.waba_id) || readAssetId(data.wabaId);
+        if (!waba && data.waba_ids && data.waba_ids.length) waba = readAssetId(data.waba_ids[0]);
+        var phone = readAssetId(data.phone_number_id) || readAssetId(data.phoneNumberId);
+        if (waba) wabaId = waba;
+        if (phone) phoneNumberId = phone;
+      }
+
+      function parseSignupMessage(raw) {
+        if (raw && typeof raw === 'object') return raw;
+        if (typeof raw !== 'string') return null;
+        return JSON.parse(raw);
       }
 
       function postEsEvent(payload) {
@@ -80,6 +108,11 @@ function buildEmbeddedSignupBridgeHtml(input: {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ state: STATE, event: payload })
+        }).then(function (res) { return res.json(); }).then(function (body) {
+          if (body && body.data) {
+            if (body.data.wabaId) wabaId = String(body.data.wabaId);
+            if (body.data.phoneNumberId) phoneNumberId = String(body.data.phoneNumberId);
+          }
         }).catch(function () { /* best-effort */ });
       }
 
@@ -95,34 +128,51 @@ function buildEmbeddedSignupBridgeHtml(input: {
           || eventName === 'ONBOARDING_COMPLETE';
       }
 
+      function returnQuery(code) {
+        var query = 'code=' + encodeURIComponent(code) + '&state=' + encodeURIComponent(STATE);
+        if (wabaId) query += '&waba_id=' + encodeURIComponent(wabaId);
+        if (phoneNumberId) query += '&phone_number_id=' + encodeURIComponent(phoneNumberId);
+        return query;
+      }
+
       function buildDeepLink(code) {
-        return APP_REDIRECT
-          + '?code=' + encodeURIComponent(code)
-          + '&state=' + encodeURIComponent(STATE);
+        return APP_REDIRECT + '?' + returnQuery(code);
       }
 
       function completeWithCode(code) {
         if (completing || !code) return;
         completing = true;
         setStatus('Success — returning to AiShopy…');
-        var target = WEB_RETURN
-          ? WEB_RETURN + '?code=' + encodeURIComponent(code) + '&state=' + encodeURIComponent(STATE)
-          : buildDeepLink(code);
-        window.location.replace(target);
+        var posted = finishPosted || Promise.resolve();
+        var returned = false;
+        function goBack() {
+          if (returned) return;
+          returned = true;
+          var target = WEB_RETURN
+            ? WEB_RETURN + '?' + returnQuery(code)
+            : buildDeepLink(code);
+          window.location.replace(target);
+        }
+        posted.then(goBack);
+        setTimeout(goBack, 2500);
       }
 
-      function waitForAuthCode() {
-        if (waitTimer) return;
+      function stopWaiting() {
+        if (!waitTimer) return;
+        clearInterval(waitTimer);
+        waitTimer = null;
+      }
+
+      function waitForReturn() {
+        if (waitTimer || completing) return;
         var attempts = 0;
         waitTimer = setInterval(function () {
           attempts++;
-          if (authCode) {
-            clearInterval(waitTimer);
-            waitTimer = null;
+          if (authCode && (wabaId || attempts >= 40)) {
+            stopWaiting();
             completeWithCode(authCode);
-          } else if (attempts >= 120) {
-            clearInterval(waitTimer);
-            waitTimer = null;
+          } else if (!authCode && attempts >= 120) {
+            stopWaiting();
             loginStarted = false;
             launchBtn.disabled = false;
             setStatus('Meta signup finished but no code yet. Tap Continue with Meta once more.', true);
@@ -134,20 +184,24 @@ function buildEmbeddedSignupBridgeHtml(input: {
         if (!isFacebookOrigin(event.origin)) return;
 
         try {
-          var data = JSON.parse(event.data);
+          var data = parseSignupMessage(event.data);
           if (data && data.type === 'WA_EMBEDDED_SIGNUP') {
             esInProgress = true;
+            captureAssets(data);
             setStatus('Signup step: ' + (data.event || 'unknown'));
-            void postEsEvent(data);
             if (isFinishEvent(data.event)) {
               esFinishReceived = true;
+              finishPosted = postEsEvent(data);
               setStatus('Signup complete — finishing connection…');
-              if (authCode) completeWithCode(authCode);
-              else waitForAuthCode();
-            } else if (data.event === 'CANCEL') {
-              loginStarted = false;
-              launchBtn.disabled = false;
-              setStatus('Signup was cancelled in Meta.', true);
+              if (authCode && wabaId) completeWithCode(authCode);
+              else waitForReturn();
+            } else {
+              void postEsEvent(data);
+              if (data.event === 'CANCEL') {
+                loginStarted = false;
+                launchBtn.disabled = false;
+                setStatus('Signup was cancelled in Meta.', true);
+              }
             }
           }
         } catch (e) { /* ignore non-JSON */ }
@@ -156,12 +210,13 @@ function buildEmbeddedSignupBridgeHtml(input: {
       function handleLoginResponse(response) {
         if (response.authResponse && response.authResponse.code) {
           authCode = response.authResponse.code;
-          completeWithCode(authCode);
+          if (esFinishReceived && wabaId) completeWithCode(authCode);
+          else waitForReturn();
           return;
         }
 
         if (esFinishReceived) {
-          waitForAuthCode();
+          waitForReturn();
           return;
         }
 
@@ -191,10 +246,10 @@ function buildEmbeddedSignupBridgeHtml(input: {
         esFinishReceived = false;
         authCode = null;
         completing = false;
-        if (waitTimer) {
-          clearInterval(waitTimer);
-          waitTimer = null;
-        }
+        stopWaiting();
+        wabaId = null;
+        phoneNumberId = null;
+        finishPosted = null;
         launchBtn.disabled = true;
         setStatus('Opening Meta Embedded Signup…');
 
@@ -202,8 +257,6 @@ function buildEmbeddedSignupBridgeHtml(input: {
           config_id: CONFIG_ID,
           response_type: 'code',
           override_default_response_type: true,
-          redirect_uri: OAUTH_CALLBACK,
-          state: STATE,
           extras: {
             setup: {},
             version: 'v4',
@@ -213,7 +266,13 @@ function buildEmbeddedSignupBridgeHtml(input: {
         });
       }
 
-      launchBtn.addEventListener('click', startEmbeddedSignup);
+      launchBtn.addEventListener('click', function () {
+        if (!window.FB) {
+          window.location.replace(OAUTH_LAUNCH);
+          return;
+        }
+        startEmbeddedSignup();
+      });
 
       window.fbAsyncInit = function () {
         window.FB.init({
@@ -289,6 +348,8 @@ export const embeddedSignupPage = asyncHandler(async (req: Request, res: Respons
       ? `${env.WEB_APP_URL.replace(/\/$/, '')}/whatsapp-oauth`
       : ''
 
+  const oauthLaunchUrl = `${apiBaseUrl}/api/whatsapp/oauth/launch?state=${encodeURIComponent(state)}`
+
   console.info('[whatsapp][embedded-signup] bridge page served', {
     storeId: parsed.storeId,
     apiBaseUrl,
@@ -309,6 +370,7 @@ export const embeddedSignupPage = asyncHandler(async (req: Request, res: Respons
         appRedirectUri: WHATSAPP_APP_AUTH_REDIRECT_URI,
         oauthCallbackUrl,
         webReturnUrl,
+        oauthLaunchUrl,
       })
     )
 })

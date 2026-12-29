@@ -8,8 +8,7 @@ import type {
   StoreWithRole,
 } from '../types/store-staff.types.js'
 import { findStoreById } from './store.repository.js'
-
-const STAFF_LIMIT = 4
+import { getStaffLimit } from '../../../shared/lib/subscription.js'
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase()
@@ -239,11 +238,14 @@ export async function inviteStaff(
     throw new AppError(400, 'The store owner cannot be added as staff', 'INVALID_STAFF')
   }
 
+  const staffLimit = getStaffLimit(store)
   const currentCount = await countStaffInvites(storeId)
-  if (currentCount >= STAFF_LIMIT) {
+  if (currentCount >= staffLimit) {
     throw new AppError(
       400,
-      `Staff limit reached (${STAFF_LIMIT} per store)`,
+      staffLimit === 0
+        ? 'Staff invites require a Silver or Gold plan'
+        : `Staff limit reached (${staffLimit} per store)`,
       'STAFF_LIMIT_REACHED'
     )
   }

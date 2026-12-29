@@ -50,7 +50,8 @@ export type Store = {
   custom_domain_status?: 'pending' | 'active' | 'failed' | null
   custom_domain_verified_at?: string | null
   public_link_host?: 'custom' | 'subdomain' | null
-  subscription_plan: 'starter' | 'business' | 'enterprise'
+  subscription_plan: 'starter' | 'silver' | 'gold' | 'business' | 'enterprise'
+  preset_replies_enabled?: boolean
   subscription_expires_at: string | null
   subscription_trial_used_at?: string | null
   paddle_subscription_id?: string | null
@@ -81,6 +82,7 @@ export type UpdateStoreInput = {
   ai_system_prompt?: string | null
   ai_language?: string | null
   ai_auto_reply_enabled?: boolean
+  preset_replies_enabled?: boolean
   ai_order_confirm_reply?: string | null
   ai_third_party_consent_at?: string | null
   is_active?: boolean

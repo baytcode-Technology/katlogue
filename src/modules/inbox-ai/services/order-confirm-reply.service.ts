@@ -3,6 +3,7 @@ import { completeWithFallback, FALLBACK_MESSAGE } from '../../../shared/llm/inde
 import { formatMoney } from '../../../shared/utils/storefront.js'
 import type { Order, OrderItem } from '../../orders/types/order.types.js'
 import type { Store } from '../../stores/types/store.types.js'
+import { hasAiAccess } from '../../../shared/lib/subscription.js'
 import { parseOrderItemSnapshot } from './build-order-reply.service.js'
 import { readStoreOrderConfirmReply } from '../lib/order-confirm-persist.js'
 
@@ -100,6 +101,8 @@ export async function buildLocalizedOrderConfirmReply(input: {
 }): Promise<string> {
   const facts = buildOrderConfirmFacts(input.order, input.items, input.store.currency)
   const filled = fillOrderConfirmReply(readStoreOrderConfirmReply(input.store), facts)
+  if (!hasAiAccess(input.store)) return filled
+
   const language = resolveConfirmLanguage({
     customerText: input.customerText,
     storeLanguage: input.store.ai_language,

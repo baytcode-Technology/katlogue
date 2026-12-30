@@ -24,29 +24,6 @@ function mapCustomerRow(row: Record<string, unknown>): Customer {
   }
 }
 
-export async function findCustomerByPhone(
-  storeId: number,
-  phone: string
-): Promise<Customer | null> {
-  const normalized = normalizeWhatsAppNumber(phone)
-
-  const { data, error } = await supabaseAdmin
-    .from('customers')
-    .select('*')
-    .eq('store_id', storeId)
-    .eq('whatsapp_number', normalized)
-    .maybeSingle()
-
-  if (error) {
-    throw new AppError(400, error.message, 'CUSTOMER_LOOKUP_FAILED')
-  }
-
-  if (data) return mapCustomerRow(data as Record<string, unknown>)
-
-  const variants = await findCustomersByPhoneVariants(storeId, phone)
-  return variants[0] ?? null
-}
-
 export async function findCustomersByPhoneVariants(
   storeId: number,
   phone: string
@@ -322,31 +299,6 @@ export async function findCustomerById(
   }
 
   return data ? mapCustomerRow(data as Record<string, unknown>) : null
-}
-
-export async function findOrderSummariesForCustomer(
-  storeId: number,
-  orderIds: number[]
-): Promise<Array<{ id: number; order_number: string; total: number; created_at: string }>> {
-  if (orderIds.length === 0) return []
-
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_number, total, created_at')
-    .eq('store_id', storeId)
-    .in('id', orderIds)
-    .order('created_at', { ascending: false })
-
-  if (error) {
-    throw new AppError(400, error.message, 'ORDER_LOOKUP_FAILED')
-  }
-
-  return (data ?? []) as Array<{
-    id: number
-    order_number: string
-    total: number
-    created_at: string
-  }>
 }
 
 export async function insertCustomer(input: {

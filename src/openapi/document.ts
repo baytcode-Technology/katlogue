@@ -686,42 +686,6 @@ export function buildOpenApiDocument() {
             razorpay_signature: { type: 'string' },
           },
         },
-        PublicCustomerByPhone: {
-          type: 'object',
-          properties: {
-            id: { $ref: '#/components/schemas/EntityId' },
-            name: { type: 'string', nullable: true },
-            phone_number: { type: 'string' },
-            shipping_addresses: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { $ref: '#/components/schemas/EntityId' },
-                  name: { type: 'string' },
-                  phone_number: { type: 'string' },
-                  address: { type: 'string' },
-                  city: { type: 'string' },
-                  district: { type: 'string' },
-                  state: { type: 'string' },
-                  postcode: { type: 'string' },
-                  created_at: { type: 'string', format: 'date-time' },
-                },
-              },
-            },
-            orders: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { $ref: '#/components/schemas/EntityId' },
-                  total: { type: 'number' },
-                  created_at: { type: 'string', format: 'date-time' },
-                },
-              },
-            },
-          },
-        },
         WhatsAppSendTemplateBody: {
           type: 'object',
           required: ['to', 'templateName'],
@@ -2625,45 +2589,6 @@ export function buildOpenApiDocument() {
           summary: 'List public products',
           parameters: [{ name: 'X-Store-Slug', in: 'header', schema: { type: 'string' } }],
           responses: { '200': { description: 'Products' } },
-        },
-      },
-      '/api/public/customers/by-phone': {
-        get: {
-          tags: ['Public'],
-          summary: 'Lookup returning customer by phone',
-          description:
-            'Returns saved shipping addresses and past order summaries for checkout prefill.',
-          parameters: [
-            { name: 'X-Store-Slug', in: 'header', schema: { type: 'string' } },
-            {
-              name: 'phone',
-              in: 'query',
-              required: true,
-              schema: { type: 'string' },
-            },
-          ],
-          responses: {
-            '200': {
-              description: 'Customer profile',
-              content: {
-                'application/json': {
-                  schema: {
-                    type: 'object',
-                    properties: {
-                      success: { type: 'boolean' },
-                      data: {
-                        type: 'object',
-                        properties: {
-                          customer: { $ref: '#/components/schemas/PublicCustomerByPhone' },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-            '404': { description: 'Customer not found' },
-          },
         },
       },
       '/api/public/orders': {

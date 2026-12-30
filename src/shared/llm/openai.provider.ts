@@ -7,9 +7,22 @@ import type {
   LlmProvider,
   LlmToolCall,
   LlmToolDefinition,
+  LlmToolLoopOptions,
 } from './types.js'
 
 const MAX_TOOL_ROUNDS = 3
+/** gpt-4.1 and gpt-4.1-mini stop working on 14 January 2027. This is the replacement OpenAI names. */
+export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna'
+
+/**
+ * Models from GPT-5 on name these settings differently. With tools, this API only
+ * accepts them when reasoning is off.
+ */
+function modelSettings(model: string, temperature: number, maxTokens: number) {
+  return /^(?:gpt-4|gpt-3)/i.test(model)
+    ? { temperature, max_tokens: maxTokens }
+    : { reasoning_effort: 'none' as const, max_completion_tokens: maxTokens }
+}
 
 export class OpenAiProvider implements LlmProvider {
   private client: OpenAI
@@ -22,7 +35,7 @@ export class OpenAiProvider implements LlmProvider {
     }
 
     this.client = new OpenAI({ apiKey })
-    this.model = options?.model?.trim() || process.env.LLM_MODEL?.trim() || 'gpt-4.1-mini'
+    this.model = options?.model?.trim() || process.env.LLM_MODEL?.trim() || DEFAULT_OPENAI_MODEL
   }
 
   async complete(
@@ -40,8 +53,7 @@ export class OpenAiProvider implements LlmProvider {
             content: m.content,
           })),
         ],
-        temperature: 0.4,
-        max_tokens: 1024,
+        ...modelSettings(this.model, 0.4, 1024),
         ...(options?.json ? { response_format: { type: 'json_object' as const } } : {}),
       })
 
@@ -61,8 +73,10 @@ export class OpenAiProvider implements LlmProvider {
     systemPrompt: string,
     history: LlmChatMessage[],
     tools: LlmToolDefinition[],
-    runTool: (call: LlmToolCall) => Promise<unknown>
+    runTool: (call: LlmToolCall) => Promise<unknown>,
+    options: LlmToolLoopOptions = {}
   ): Promise<string> {
+    const maxRounds = options.maxRounds ?? MAX_TOOL_ROUNDS
     const messages: ChatCompletionMessageParam[] = [
       { role: 'system', content: systemPrompt },
       ...history
@@ -80,14 +94,18 @@ export class OpenAiProvider implements LlmProvider {
     const openAiTools = tools.map(toOpenAiTool)
 
     try {
-      for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+      for (let round = 0; round < maxRounds; round += 1) {
         const response = await this.client.chat.completions.create({
           model: this.model,
           messages,
           tools: openAiTools,
-          tool_choice: 'auto',
-          temperature: 0.4,
-          max_tokens: 1024,
+          tool_choice:
+            options.finalTool && round >= (options.finalAfter ?? maxRounds)
+              ? { type: 'function', function: { name: options.finalTool } }
+              : options.requireTool
+                ? 'required'
+                : 'auto',
+          ...modelSettings(this.model, options.temperature ?? 0.4, 1024),
         })
 
         const choice = response.choices[0]?.message
@@ -121,6 +139,7 @@ export class OpenAiProvider implements LlmProvider {
             content: JSON.stringify(output ?? null),
           })
         }
+        if (options.isDone?.()) return ''
       }
 
       throw new AppError(502, 'AI tool loop did not finish', 'LLM_REQUEST_FAILED')
@@ -143,15 +162,14 @@ export async function completeImageJson(input: {
     throw new AppError(500, 'LLM_API_KEY is not configured', 'LLM_NOT_CONFIGURED')
   }
 
-  const model = process.env.LLM_VISION_MODEL?.trim() || 'gpt-4.1-mini'
+  const model = process.env.LLM_VISION_MODEL?.trim() || DEFAULT_OPENAI_MODEL
   const client = new OpenAI({ apiKey })
   const dataUrl = `data:${input.mimeType};base64,${input.image.toString('base64')}`
 
   try {
     const response = await client.chat.completions.create({
       model,
-      temperature: 0,
-      max_tokens: 300,
+      ...modelSettings(model, 0, 300),
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: input.systemPrompt },

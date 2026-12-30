@@ -1,0 +1,648 @@
+import { formatMoney } from '../../../shared/utils/storefront.js'
+import { formatShopPolicyFacts, parseShopPolicies } from '../../../shared/lib/shop-policies.js'
+import { getFallbackProvider, getLlmProvider } from '../../../shared/llm/index.js'
+import type { LlmProvider, LlmToolCall, LlmToolDefinition } from '../../../shared/llm/types.js'
+import { parseStoredPaymentConfig, toPublicPaymentMethods } from '../../payments/lib/payment-config.js'
+import { isSimpleProductSellable, isVariantSellable } from '../../products/utils/product-inventory.js'
+import { variantSellingPrice } from '../../products/lib/variant-price.js'
+import type { ProductVariant } from '../../products/types/product-variant.types.js'
+import type { Store } from '../../stores/types/store.types.js'
+import type { OrderWithDetails } from '../../orders/repositories/order.repository.js'
+import { applyChatSrcToUrl } from '../lib/chat-src.js'
+import {
+  emptyAddressDraft,
+  mergeAddressDraft,
+  missingAddressFields,
+  type PendingCheckout,
+  type PendingCheckoutAddress,
+} from '../pending-checkout.js'
+import {
+  formatOrderFactCard,
+  orderHasCourierDetails,
+  selectOrdersForScope,
+} from '../services/build-order-reply.service.js'
+import { getStoreHomeUrl, toMatch, type CatalogMatch } from '../services/catalog-search.service.js'
+import type { InboxAiChannel } from '../services/conversation-history.service.js'
+import type {
+  ConversationHistoryLine,
+  OrderScope,
+  ParsedCustomerIntent,
+} from '../services/parse-customer-intent.service.js'
+import { orderIntent, paymentFacts } from './inbox-agent-tools.js'
+import { searchItems, searchWords, type CatalogItem } from './sales-agent-catalog.js'
+import { factProblems, plainMessage, wordingProblems } from './sales-agent-check.js'
+import { buildSalesAgentPrompt } from './sales-agent-prompt.js'
+
+const MAX_ROUNDS = 8
+/** Look things up for this many rounds, then answer with what is known. */
+const ANSWER_AFTER = 5
+const MAX_SEARCHES = 3
+const MAX_CARDS = 4
+const MAX_VARIANTS = 40
+const MAX_QUANTITY = 20
+const HISTORY_LINES = 24
+const BLANK_VALUE = /^(?:n\/?a|unknown|none|null|not given|-+)$/i
+
+export type SalesAgentDeps = {
+  loadCatalog: () => Promise<CatalogItem[]>
+  loadCheckout: () => Promise<PendingCheckout | null>
+  /** False when a payment is being turned into an order right now. */
+  saveCheckout: (checkout: PendingCheckout) => Promise<boolean>
+  clearCheckout: () => Promise<boolean>
+  findOrders: (intent: ParsedCustomerIntent) => Promise<OrderWithDetails[]>
+}
+
+export type SalesAgentResult = {
+  /** Null when no trustworthy reply could be written. */
+  message: string | null
+  cards: CatalogMatch[]
+  helpline: boolean
+  /** Send the payment request for this checkout after the message. */
+  payment: { checkout: PendingCheckout; total: number } | null
+}
+
+export type SalesAgentInput = {
+  store: Store
+  channel: InboxAiChannel
+  /** Newest customer messages that have no answer yet, oldest first. */
+  newMessages: string[]
+  history: ConversationHistoryLine[]
+  conversationId: number | null
+  customerPhone: string | null
+  deps: SalesAgentDeps
+  completeWithTools?: LlmProvider['completeWithTools']
+}
+
+const LANGUAGES = [
+  'English',
+  'Malayalam in English letters',
+  'Malayalam script',
+  'Hindi in English letters',
+  'Hindi script',
+  'Tamil in English letters',
+  'Tamil script',
+  'another language',
+]
+
+const SEARCH: LlmToolDefinition = {
+  name: 'search_products',
+  description:
+    "Search this shop's products. Returns every option with its price and stock. An empty query browses the whole shop.",
+  parameters: {
+    type: 'object',
+    properties: {
+      query: {
+        type: 'string',
+        description:
+          'What to find, in the words the shop would use: item, category, brand, material, colour, size, weight or SKU',
+      },
+      page: { type: 'integer', description: '2 or more for further results' },
+    },
+    required: ['query'],
+  },
+}
+
+const ORDERS: LlmToolDefinition = {
+  name: 'get_my_orders',
+  description: 'Look up orders this customer has already placed, using the phone number of this chat.',
+  parameters: {
+    type: 'object',
+    properties: {
+      scope: { type: 'string', enum: ['latest', 'all', 'specific', 'product'] },
+      orderNumber: { type: 'string', description: 'For specific' },
+      productHint: { type: 'string', description: 'For product' },
+    },
+    required: ['scope'],
+  },
+}
+
+const HELPLINE: LlmToolDefinition = {
+  name: 'connect_helpline',
+  description:
+    'Hand the chat to shop staff: cancel, refund or change a placed order, a complaint, or a request for a person.',
+  parameters: {
+    type: 'object',
+    properties: { reason: { type: 'string' } },
+    required: ['reason'],
+  },
+}
+
+const CHECKOUT: LlmToolDefinition[] = [
+  {
+    name: 'start_checkout',
+    description:
+      'The customer clearly wants to buy this exact item. Also use it to change the item, option or quantity of the open checkout.',
+    parameters: {
+      type: 'object',
+      properties: {
+        intent: {
+          type: 'string',
+          enum: ['told_us_to_book', 'accepted_our_offer', 'changed_open_checkout', 'only_asking'],
+          description:
+            'What the newest message really does. "X undo?", "is X available", a price or size question is only_asking, also while a checkout is open. changed_open_checkout: they said they want the other item, or a different quantity.',
+        },
+        productId: { type: 'integer' },
+        variantId: { type: 'integer', description: 'Required when the product has options' },
+        quantity: { type: 'integer', description: 'Number of pieces, 1 to 20' },
+      },
+      required: ['intent', 'productId', 'quantity'],
+    },
+  },
+  {
+    name: 'save_address',
+    description:
+      'Save delivery details the customer gave for the open checkout. Send only the fields you know. Earlier fields are kept.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Receiver name' },
+        address: { type: 'string', description: 'House, street, place or landmark' },
+        city: { type: 'string', description: 'City or town' },
+        district: { type: 'string' },
+        state: { type: 'string' },
+        postcode: { type: 'string', description: 'PIN exactly as the customer typed it' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'send_payment_details',
+    description: 'Send the payment request again when the customer asks for the QR or UPI id.',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'cancel_checkout',
+    description: 'The customer no longer wants the open checkout. Nothing has been ordered yet.',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+]
+
+const REPLY: LlmToolDefinition = {
+  name: 'send_reply',
+  description: 'Send your final answer to the customer. Call it once, last.',
+  parameters: {
+    type: 'object',
+    properties: {
+      language: {
+        type: 'string',
+        enum: LANGUAGES,
+        description: 'Language of the newest customer message. Your message must be in the same one.',
+      },
+      message: { type: 'string', description: 'Exactly what the customer will read, in that language' },
+      cards: {
+        type: 'string',
+        description:
+          'Product cards to attach, as productId:variantId separated by commas, such as "18:84". Use productId alone when it has no options. Empty for none.',
+      },
+    },
+    required: ['language', 'message', 'cards'],
+  },
+}
+
+function textArg(args: Record<string, unknown>, key: string): string {
+  const value = args[key]
+  const text = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : ''
+  return BLANK_VALUE.test(text) ? '' : text
+}
+
+function idArg(value: unknown): number | null {
+  const id = Number(value)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+function digits(text: string): string {
+  return text.normalize('NFKC').replace(/\D/g, '')
+}
+
+/**
+ * In a village the place name is the whole address. Once the PIN is there, a customer
+ * who named one place is not asked for a street or a city again.
+ */
+function fillSmallPlace(address: PendingCheckoutAddress): PendingCheckoutAddress {
+  if (!address.postcode.trim()) return address
+  const street = address.address.trim() || address.city.trim()
+  const city = address.city.trim() || address.district.trim()
+  return { ...address, address: street, city }
+}
+
+const MEASURE = /^\d+(?:\.\d+)?(?:kg|gm|g|ml|l|gb|tb|mm|cm|inch|w)$/
+
+/** The option the customer measured out ("5 kg"), when another one was picked. */
+function missedMeasure(text: string, item: CatalogItem, picked: ProductVariant): ProductVariant | null {
+  const wordsOf = (variant: ProductVariant) =>
+    searchWords([variant.name, ...Object.values(variant.options ?? {}).map(String)].join(' '))
+  const asked = searchWords(text).filter((word) => MEASURE.test(word))
+  const has = (variant: ProductVariant) => wordsOf(variant).some((word) => asked.includes(word))
+  if (asked.length === 0 || has(picked)) return null
+  return item.variants.find(has) ?? null
+}
+
+function describeLine(line: ConversationHistoryLine): Record<string, unknown> {
+  if (line.role === 'customer') return { customer: line.text }
+  if (!line.shown) return { shop: line.text }
+  return {
+    shop: line.text,
+    card: line.shown.variantId ? `${line.shown.productId}:${line.shown.variantId}` : `${line.shown.productId}`,
+  }
+}
+
+/** One turn: the model decides what is meant and offered, this code owns every fact. */
+export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentResult> {
+  const { store, deps } = input
+  const chatCheckout = input.channel === 'whatsapp' && Boolean(input.conversationId)
+  const homeUrl = getStoreHomeUrl(store)
+  const currency = store.currency
+  const catalog = await deps.loadCatalog()
+  const byId = new Map(catalog.map((item) => [Number(item.product.id), item]))
+  const categories = [...new Set(catalog.map((item) => item.category).filter((name): name is string => !!name))]
+  const shopFacts = [
+    formatShopPolicyFacts(parseShopPolicies(store.shop_policies), currency),
+    chatCheckout
+      ? paymentFacts(store).replace(/^(COD|Cards): available.*$/gm, '$1: only for orders placed on the website, never for an order in this chat')
+      : paymentFacts(store),
+  ].join('\n')
+  const history = input.history.slice(-HISTORY_LINES)
+  const customerText = input.newMessages.join('\n')
+  const customerSaid = [
+    ...history.filter((line) => line.role === 'customer').map((line) => line.text),
+    customerText,
+  ].join('\n')
+  const shopSaid = history.filter((line) => line.role === 'store').map((line) => line.text).join('\n')
+
+  const methods = toPublicPaymentMethods(parseStoredPaymentConfig(store.payment_config))
+  const paysInChat = Boolean(methods.upi.enabled && methods.upi.vpa?.trim())
+  const tools = [SEARCH, ORDERS, HELPLINE, ...(chatCheckout ? CHECKOUT : []), REPLY]
+
+  let checkout = chatCheckout ? await deps.loadCheckout() : null
+  const facts: string[] = []
+  let sent: { message: string; cards: CatalogMatch[] } | null = null
+  let helpline = false
+  let payment: SalesAgentResult['payment'] = null
+  let foundOrder = /\b[A-Z]{3}\d{2}-\d+\b/.test(shopSaid)
+  let wordingChecked = false
+  let helplineRefused = false
+  let changeQuestioned = false
+  let measureQuestioned = false
+  const searched = new Set<string>()
+
+  const sellable = (item: CatalogItem, variant: ProductVariant | null) =>
+    variant ? isVariantSellable(item.product, variant) : isSimpleProductSellable(item.product)
+
+  function describeVariants({ product, variants }: CatalogItem) {
+    return variants.slice(0, MAX_VARIANTS).map((variant) => ({
+      variantId: Number(variant.id),
+      options: Object.keys(variant.options ?? {}).length > 0 ? variant.options : variant.name,
+      price: formatMoney(variantSellingPrice(product.base_price, variant), currency),
+      inStock: isVariantSellable(product, variant),
+    }))
+  }
+
+  function describe(item: CatalogItem) {
+    const { product, variants } = item
+    return {
+      productId: Number(product.id),
+      name: product.name,
+      category: item.category,
+      description: product.description?.trim().slice(0, 400) || undefined,
+      price: formatMoney(variantSellingPrice(product.base_price, null), currency),
+      ...(variants.length > 0
+        ? {
+            variants: describeVariants(item),
+          }
+        : { inStock: sellable(item, null) }),
+      deliveryBusinessDays: product.delivery_business_days ?? undefined,
+      restockNote: product.restock_note?.trim() || undefined,
+      needsCustomerPhotos: (product.customer_photo_count ?? 0) > 0 || undefined,
+    }
+  }
+
+  /** Resolves ids the model sent to something that can really be bought. */
+  function resolveItem(
+    productId: number | null,
+    variantId: number | null
+  ): { item: CatalogItem; variant: ProductVariant | null } | { error: string } {
+    const item = productId ? byId.get(productId) : undefined
+    if (!item) return { error: `Product ${productId ?? ''} is not in this shop. Use an id from search_products.` }
+    if (item.variants.length === 0) {
+      return sellable(item, null) ? { item, variant: null } : { error: `${item.product.name} is out of stock.` }
+    }
+    const variant = item.variants.find((row) => Number(row.id) === variantId)
+    if (!variant) {
+      return { error: `Choose a variantId of ${item.product.name}: ${JSON.stringify(describeVariants(item))}` }
+    }
+    if (!sellable(item, variant)) return { error: `${item.product.name} ${variant.name} is out of stock.` }
+    return { item, variant }
+  }
+
+  function toCard(item: CatalogItem, variant: ProductVariant | null): CatalogMatch {
+    const card = toMatch(store.slug, item.product, variant, 100, item.variants, item.category, homeUrl)
+    return { ...card, url: applyChatSrcToUrl(card.url, input.channel, input.conversationId) }
+  }
+
+  function describeCheckout(open: PendingCheckout) {
+    const total = checkoutTotal(open)
+    const missing = missingAddressFields(open.address ?? emptyAddressDraft(input.customerPhone ?? ''))
+    return {
+      item: open.title,
+      productId: open.product_id,
+      variantId: open.variant_id,
+      quantity: open.quantity,
+      total: total == null ? 'no longer available' : formatMoney(total, currency),
+      address: open.address,
+      stillNeeded: missing,
+      step:
+        open.status === 'awaiting_proof'
+          ? 'Payment request already sent. Waiting for the payment screenshot.'
+          : 'Collecting the delivery address.',
+    }
+  }
+
+  function checkoutTotal(open: PendingCheckout): number | null {
+    const found = resolveItem(open.product_id, open.variant_id)
+    if ('error' in found) return null
+    return variantSellingPrice(found.item.product.base_price, found.variant) * open.quantity
+  }
+
+  /** Stores the checkout. A complete address moves it to payment. */
+  async function putCheckout(next: PendingCheckout, before: PendingCheckout | null): Promise<unknown> {
+    const total = checkoutTotal(next)
+    if (total == null) return { error: 'That item is no longer available.' }
+    const missing = missingAddressFields(next.address ?? emptyAddressDraft(input.customerPhone ?? ''))
+    const ready: PendingCheckout = { ...next, status: missing.length > 0 ? 'need_address' : 'awaiting_proof' }
+    if (!(await deps.saveCheckout(ready))) {
+      return { error: 'The last payment is being turned into an order now. Nothing can be changed.' }
+    }
+    checkout = ready
+    if (missing.length > 0) {
+      payment = null
+      return { ...describeCheckout(ready), next: `Ask for all of these together in one message: ${missing.join(', ')}.` }
+    }
+    const alreadyAsked = before?.status === 'awaiting_proof' && checkoutTotal(before) === total
+    if (!alreadyAsked || payment) payment = { checkout: ready, total }
+    return {
+      ...describeCheckout(ready),
+      next: alreadyAsked
+        ? 'Saved. The payment request they already have is still right.'
+        : 'Address complete. The payment QR and amount are sent automatically after your message.',
+    }
+  }
+
+  async function runTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    if (name === 'search_products') {
+      const page = idArg(args.page) ?? 1
+      const query = textArg(args, 'query')
+      const key = `${searchWords(query).sort().join(' ')}|${page}`
+      if (searched.has(key) || searched.size >= MAX_SEARCHES) {
+        return { error: 'You already have the results above. Answer from them now with send_reply.' }
+      }
+      searched.add(key)
+      const found = searchItems(catalog, query, page)
+      return {
+        products: found.items.map(describe),
+        total: found.total,
+        ...(found.unmatched.length > 0 ? { noProductMatches: found.unmatched } : {}),
+        ...(found.items.length === 0
+          ? { shopSells: catalog.slice(0, 60).map((item) => `${item.product.name} (${item.category ?? 'other'})`) }
+          : {}),
+      }
+    }
+
+    if (name === 'get_my_orders') {
+      if (!input.customerPhone) {
+        return { orders: [], note: 'Orders can only be checked on WhatsApp from the number used to order.' }
+      }
+      const asked = textArg(args, 'scope') as OrderScope
+      const scope: OrderScope = ['all', 'specific', 'product'].includes(asked) ? asked : 'latest'
+      const number = textArg(args, 'orderNumber')
+      const intent = {
+        ...orderIntent(scope, number, textArg(args, 'productHint')),
+        orderNumberHint: number.match(/\d+$/)?.[0] ?? null,
+      }
+      const orders = selectOrdersForScope(await deps.findOrders(intent), intent)
+      if (orders.length > 0) foundOrder = true
+      const { courier_tracking } = parseShopPolicies(store.shop_policies)
+      return {
+        orders: orders.map((order) =>
+          formatOrderFactCard(order, currency, {
+            includeCourier: courier_tracking || orderHasCourierDetails(order),
+          })
+        ),
+        ...(orders.length === 0
+          ? {
+              note: checkout
+                ? 'No placed order. They have an open checkout that is not finished; tell them its step.'
+                : 'No order from this WhatsApp number. Ask for the order number if they have one.',
+            }
+          : {}),
+      }
+    }
+
+    if (name === 'connect_helpline') {
+      if (checkout && !foundOrder && !helplineRefused) {
+        helplineRefused = true
+        return {
+          error:
+            'Nothing is ordered yet. If they just do not want it, use cancel_checkout. Call this again only if they need a person.',
+        }
+      }
+      helpline = true
+      return { ok: true, next: 'Tell them in one line that the shop team will contact them in this chat.' }
+    }
+
+    if (chatCheckout && name === 'start_checkout') {
+      if (textArg(args, 'intent') === 'only_asking') {
+        return { error: 'Not started: they only asked. Answer the question with send_reply.' }
+      }
+      const found = resolveItem(idArg(args.productId), idArg(args.variantId))
+      if ('error' in found) return found
+      const { item, variant } = found
+      const quantity = idArg(args.quantity) ?? 1
+      if (quantity > MAX_QUANTITY) return { error: `At most ${MAX_QUANTITY} pieces can be ordered here.` }
+      if ((item.product.customer_photo_count ?? 0) > 0 || !paysInChat) {
+        return {
+          orderOnWebsite: true,
+          next: 'This is ordered on the website. Attach its card and tell them to order from the link.',
+        }
+      }
+      const meant = variant ? missedMeasure(customerText, item, variant) : null
+      if (meant && !measureQuestioned) {
+        measureQuestioned = true
+        return {
+          error: `Not started. The customer asked for ${meant.name}, which exists: variantId ${Number(meant.id)}. You picked ${variant?.name}. Call start_checkout with the right one.`,
+        }
+      }
+      const otherItem =
+        checkout?.product_id !== Number(item.product.id) ||
+        (checkout?.variant_id ?? null) !== (variant ? Number(variant.id) : null)
+      if (checkout?.status === 'awaiting_proof' && otherItem && !changeQuestioned) {
+        changeQuestioned = true
+        return {
+          error: `Not changed. They were already asked to pay for ${checkout.title}. If the newest message only asks whether another item, size or option exists, answer it with send_reply and ask if they want to change. Only if they said they want ${item.product.name} ${variant?.name ?? ''} instead, call start_checkout again.`,
+        }
+      }
+      return putCheckout(
+        {
+          status: 'need_address',
+          product_id: Number(item.product.id),
+          variant_id: variant ? Number(variant.id) : null,
+          quantity,
+          title: variant ? `${item.product.name} — ${variant.name}` : item.product.name,
+          address: checkout?.address ?? null,
+          created_at: new Date().toISOString(),
+        },
+        checkout
+      )
+    }
+
+    if (chatCheckout && name === 'save_address') {
+      if (!checkout) return { error: 'No open checkout. Call start_checkout first.' }
+      const patch: Partial<PendingCheckoutAddress> = {}
+      for (const key of ['name', 'address', 'city', 'district', 'state', 'postcode'] as const) {
+        const value = textArg(args, key)
+        if (value) patch[key] = value
+      }
+      if (patch.postcode && !digits(customerSaid).includes(digits(patch.postcode))) {
+        return { error: 'The customer never typed that PIN. Save the rest without it and ask for the PIN.' }
+      }
+      const address = fillSmallPlace(mergeAddressDraft(checkout.address, patch, input.customerPhone ?? ''))
+      return putCheckout({ ...checkout, address }, checkout)
+    }
+
+    if (chatCheckout && name === 'send_payment_details') {
+      const total = checkout ? checkoutTotal(checkout) : null
+      if (!checkout || checkout.status !== 'awaiting_proof' || total == null) {
+        return { error: 'There is no checkout waiting for payment.' }
+      }
+      payment = { checkout, total }
+      return { ok: true, next: 'The payment request is sent right after your message.' }
+    }
+
+    if (chatCheckout && name === 'cancel_checkout') {
+      if (!(await deps.clearCheckout())) {
+        return { error: 'The payment is being turned into an order now. Use connect_helpline to cancel it.' }
+      }
+      checkout = null
+      payment = null
+      return { ok: true, next: 'Nothing was ordered. Acknowledge it kindly.' }
+    }
+
+    if (name === 'send_reply') {
+      return acceptReply(textArg(args, 'message'), textArg(args, 'cards'), textArg(args, 'language'))
+    }
+    return { error: `Unknown tool ${name}` }
+  }
+
+  function acceptReply(rawMessage: string, rawCards: string, language = ''): unknown {
+    const message = plainMessage(rawMessage)
+    if (!message) return { error: 'The message is empty.' }
+    const cards: CatalogMatch[] = []
+    const problems: string[] = []
+    for (const part of rawCards.split(',').map((row) => row.trim()).filter(Boolean).slice(0, MAX_CARDS)) {
+      const [productId, variantId] = part.split(':').map(idArg)
+      const found = resolveItem(productId ?? null, variantId ?? null)
+      if ('error' in found) problems.push(found.error)
+      else cards.push(toCard(found.item, found.variant))
+    }
+    problems.push(
+      ...factProblems({
+        message,
+        facts: [shopFacts, store.description, store.ai_system_prompt, shopSaid, ...facts].join('\n'),
+        links: [homeUrl, shopSaid, shopFacts, store.description, store.ai_system_prompt].join('\n'),
+        cards,
+        knowsOrder: foundOrder,
+        checkoutOpen: checkout != null,
+      })
+    )
+    if (!wordingChecked) {
+      wordingChecked = true
+      problems.push(...wordingProblems({ message, customerText: customerSaid, newestText: customerText, language, cards }))
+    }
+    if (problems.length > 0) {
+      console.info('[sales-agent] reply sent back: %s', problems.join(' | '))
+      return { error: 'Not sent. Fix this and call send_reply again.', problems }
+    }
+    sent = { message, cards }
+    return { ok: true }
+  }
+
+  const system = buildSalesAgentPrompt({
+    storeName: store.name,
+    homeUrl,
+    categories,
+    description: store.description,
+    ownerNotes: store.ai_system_prompt,
+    shopFacts,
+    chatCheckout,
+  })
+
+  async function attempt(complete: NonNullable<LlmProvider['completeWithTools']>): Promise<void> {
+    const state = checkout ? describeCheckout(checkout) : null
+    if (state) facts.push(JSON.stringify(state))
+    const user = [
+      history.length > 0
+        ? `CHAT SO FAR, oldest first\n${history.map((line) => JSON.stringify(describeLine(line))).join('\n')}`
+        : 'This is the start of the chat.',
+      chatCheckout ? `OPEN CHECKOUT\n${state ? JSON.stringify(state) : 'none'}` : '',
+      `NEWEST CUSTOMER MESSAGES, answer these\n${input.newMessages.map((text) => JSON.stringify({ customer: text })).join('\n')}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    const loose = await complete(
+      system,
+      [{ role: 'user', content: user }],
+      tools,
+      async (call: LlmToolCall) => {
+        if (sent) return { error: 'The reply is already sent.' }
+        console.info('[sales-agent] tool %s', call.name)
+        const output = await runTool(call.name, call.args)
+        if (call.name !== 'send_reply') facts.push(JSON.stringify(output))
+        return output
+      },
+      { maxRounds: MAX_ROUNDS, requireTool: true, isDone: () => sent != null, temperature: 0.2, finalTool: REPLY.name, finalAfter: ANSWER_AFTER }
+    )
+    // Some models answer with text even when told to use a tool.
+    if (!sent && loose.trim()) acceptReply(loose, '')
+  }
+
+  if (input.completeWithTools) {
+    await attempt(input.completeWithTools).catch(logFailure)
+  } else {
+    for (const pick of [getLlmProvider, getFallbackProvider]) {
+      try {
+        const provider = pick()
+        if (provider?.completeWithTools) await attempt(provider.completeWithTools.bind(provider))
+      } catch (err) {
+        logFailure(err)
+      }
+      if (sent) break
+    }
+  }
+
+  const final = sent as { message: string; cards: CatalogMatch[] } | null
+  return { message: final?.message ?? null, cards: final?.cards ?? [], helpline, payment }
+}
+
+function logFailure(err: unknown): void {
+  console.error('[sales-agent] model failed:', err instanceof Error ? err.message : err)
+}
+
+/** Name, price, every option the owner set, and the link. */
+export function salesCardCaption(card: CatalogMatch, currency: string): string {
+  const options = Object.entries(card.variant?.options ?? {})
+    .filter(([, value]) => String(value ?? '').trim())
+    .map(([key, value]) => `${key}: ${String(value).trim()}`)
+  const detail = options.length > 0 ? options.join(' | ') : card.variant?.name ?? ''
+  return [card.product.name, formatMoney(card.price, currency), detail, '', card.url]
+    .filter((line, index) => line || index === 3)
+    .join('\n')
+}
+
+/** On with the inbox agent. INBOX_AI_ENGINE=classic goes back to the previous reply code. */
+export function salesAgentEnabled(): boolean {
+  const provider = (process.env.LLM_PROVIDER ?? '').toLowerCase()
+  return (
+    process.env.INBOX_AI_AGENT === '1' &&
+    (provider === 'openai' || provider === 'gemini') &&
+    (process.env.INBOX_AI_ENGINE ?? '').trim().toLowerCase() !== 'classic'
+  )
+}

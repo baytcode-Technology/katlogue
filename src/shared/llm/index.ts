@@ -1,6 +1,6 @@
 import { AppError } from '../errors/app.error.js'
 import { GeminiProvider } from './gemini.provider.js'
-import { OpenAiProvider } from './openai.provider.js'
+import { DEFAULT_OPENAI_MODEL, OpenAiProvider } from './openai.provider.js'
 import { TokenBeeProvider } from './tokenbee.provider.js'
 import type { LlmChatMessage, LlmCompleteOptions, LlmProvider } from './types.js'
 
@@ -26,7 +26,7 @@ export function getLlmProvider(): LlmProvider {
   return cachedProvider
 }
 
-function getFallbackProvider(): LlmProvider | null {
+export function getFallbackProvider(): LlmProvider | null {
   if (cachedFallback !== undefined) return cachedFallback
   if ((process.env.LLM_FALLBACK_PROVIDER ?? '').toLowerCase() !== 'openai') {
     cachedFallback = null
@@ -39,7 +39,7 @@ function getFallbackProvider(): LlmProvider | null {
   }
   cachedFallback = new OpenAiProvider({
     apiKey,
-    model: process.env.LLM_FALLBACK_MODEL?.trim() || 'gpt-4.1-mini',
+    model: process.env.LLM_FALLBACK_MODEL?.trim() || DEFAULT_OPENAI_MODEL,
   })
   return cachedFallback
 }

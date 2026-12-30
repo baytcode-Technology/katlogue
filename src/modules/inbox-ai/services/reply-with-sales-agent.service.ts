@@ -4,7 +4,7 @@ import type { Store } from '../../stores/types/store.types.js'
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
 import type { WhatsAppConversation } from '../../whatsapp/types/whatsapp-chat.types.js'
 import { loadCatalog } from '../agent/sales-agent-catalog.js'
-import { runSalesAgent, salesCardCaption } from '../agent/sales-agent.js'
+import { runSalesAgent, salesCardCaption, type SalesAgentInput } from '../agent/sales-agent.js'
 import { checkoutItems, isCheckoutExpired, parsePendingCheckout, type PendingCheckout } from '../pending-checkout.js'
 import {
   changeWhatsAppPendingCheckout,
@@ -19,6 +19,7 @@ import {
   type InboxAiChannel,
 } from './conversation-history.service.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
+import { attachRepliedMessages, findChatLine } from './replied-message.service.js'
 import { sendAutoReplyInstagramText } from './send-auto-reply-instagram.service.js'
 import {
   sendAutoReplyWhatsAppImage,
@@ -99,17 +100,23 @@ export async function replyWithSalesAgent(input: {
   const scope = { storeId: store.id, conversationId }
   const key = `${channel}:${store.id}:${conversationId}`
 
-  const lines = filterSessionHistory(
+  const loaded = (
     await fetchRecentConversationHistory({ channel, ...scope, limit: HISTORY_FETCH_LIMIT })
   ).map(withMediaNote)
+  const lines = await attachRepliedMessages(filterSessionHistory(loaded), loaded, async (metaId) => {
+    const found = await findChatLine({ channel, ...scope }, metaId)
+    return found && withMediaNote(found)
+  })
   const { fresh, history } = splitNewMessages(lines, answeredUpTo.get(key) ?? null)
   // An earlier run in this chat already covered this message.
   if (fresh.length === 0 && (answeredUpTo.get(key) ?? 0) >= input.messageId) return 'skipped'
-  const newMessages = fresh.length > 0 ? fresh.slice(-MAX_NEW_MESSAGES).map((line) => line.text) : [input.text]
+  const newMessages: SalesAgentInput['newMessages'] = fresh.length > 0 ? fresh.slice(-MAX_NEW_MESSAGES) : [{ text: input.text }]
   rememberAnswered(key, Math.max(input.messageId, ...fresh.map((line) => line.id ?? 0)))
 
-  if (newMessages.every((text) => shouldSkipAutomatedInbound(text, history))) return 'skipped'
-  if (isRepeatedClosing(newMessages, history)) return 'skipped'
+  const texts = newMessages.map((line) => line.text)
+  if (texts.every((text) => shouldSkipAutomatedInbound(text, history))) return 'skipped'
+  // "ok" on a selected product is a choice, not the end of the chat.
+  if (!newMessages.some((line) => line.repliedTo) && isRepeatedClosing(texts, history)) return 'skipped'
 
   const whatsapp = channel === 'whatsapp' && 'customer_wa_number' in conversation ? conversation : null
 

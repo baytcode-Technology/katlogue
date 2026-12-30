@@ -3,16 +3,26 @@ import { formatShopPolicyFacts, parseShopPolicies } from '../../../shared/lib/sh
 import { getFallbackProvider, getLlmProvider } from '../../../shared/llm/index.js'
 import type { LlmProvider, LlmToolCall, LlmToolDefinition } from '../../../shared/llm/types.js'
 import { parseStoredPaymentConfig, toPublicPaymentMethods } from '../../payments/lib/payment-config.js'
-import { isSimpleProductSellable, isVariantSellable } from '../../products/utils/product-inventory.js'
+import {
+  effectiveProductStockQty,
+  effectiveVariantStockQty,
+  isSimpleProductSellable,
+  isVariantSellable,
+  shouldValidateProductStock,
+  shouldValidateVariantStock,
+} from '../../products/utils/product-inventory.js'
 import { variantSellingPrice } from '../../products/lib/variant-price.js'
 import type { ProductVariant } from '../../products/types/product-variant.types.js'
 import type { Store } from '../../stores/types/store.types.js'
 import type { OrderWithDetails } from '../../orders/repositories/order.repository.js'
 import { applyChatSrcToUrl } from '../lib/chat-src.js'
 import {
+  checkoutItems,
   emptyAddressDraft,
+  MAX_CHECKOUT_ITEMS,
   mergeAddressDraft,
   missingAddressFields,
+  type CheckoutItem,
   type PendingCheckout,
   type PendingCheckoutAddress,
 } from '../pending-checkout.js'
@@ -30,7 +40,7 @@ import type {
 } from '../services/parse-customer-intent.service.js'
 import { orderIntent, paymentFacts } from './inbox-agent-tools.js'
 import { searchItems, searchWords, type CatalogItem } from './sales-agent-catalog.js'
-import { factProblems, plainMessage, wordingProblems } from './sales-agent-check.js'
+import { factProblems, hasEnglishSentence, plainMessage, wordingProblems } from './sales-agent-check.js'
 import { buildSalesAgentPrompt } from './sales-agent-prompt.js'
 
 const MAX_ROUNDS = 8
@@ -52,13 +62,15 @@ export type SalesAgentDeps = {
   findOrders: (intent: ParsedCustomerIntent) => Promise<OrderWithDetails[]>
 }
 
+type Payment = { checkout: PendingCheckout; total: number; items: (CheckoutItem & { price: number })[] }
+
 export type SalesAgentResult = {
   /** Null when no trustworthy reply could be written. */
   message: string | null
   cards: CatalogMatch[]
   helpline: boolean
   /** Send the payment request for this checkout after the message. */
-  payment: { checkout: PendingCheckout; total: number } | null
+  payment: Payment | null
 }
 
 export type SalesAgentInput = {
@@ -131,7 +143,7 @@ const CHECKOUT: LlmToolDefinition[] = [
   {
     name: 'start_checkout',
     description:
-      'The customer clearly wants to buy this exact item. Also use it to change the item, option or quantity of the open checkout.',
+      'Set everything the customer is buying, in one order. Use it to start, and again to add, remove or change an item. Always send the full list, because it replaces the old one.',
     parameters: {
       type: 'object',
       properties: {
@@ -139,13 +151,15 @@ const CHECKOUT: LlmToolDefinition[] = [
           type: 'string',
           enum: ['told_us_to_book', 'accepted_our_offer', 'changed_open_checkout', 'only_asking'],
           description:
-            'What the newest message really does. "X undo?", "is X available", a price or size question is only_asking, also while a checkout is open. changed_open_checkout: they said they want the other item, or a different quantity.',
+            'What the newest message really does. "X undo?", "is X available", a price, total or size question is only_asking, also while a checkout is open; you then get the total and nothing is started. changed_open_checkout: they said they want to add, remove or swap an item, or a different quantity.',
         },
-        productId: { type: 'integer' },
-        variantId: { type: 'integer', description: 'Required when the product has options' },
-        quantity: { type: 'integer', description: 'Number of pieces, 1 to 20' },
+        items: {
+          type: 'string',
+          description:
+            'Every item in the order, as productId:variantId*pieces separated by commas, such as "18:84*1, 20:107*2". Use productId*pieces when it has no options. Include items already in the open checkout that they still want.',
+        },
       },
-      required: ['intent', 'productId', 'quantity'],
+      required: ['intent', 'items'],
     },
   },
   {
@@ -237,6 +251,27 @@ function missedMeasure(text: string, item: CatalogItem, picked: ProductVariant):
   return item.variants.find(has) ?? null
 }
 
+function itemKey(productId: number, variantId: number | null): string {
+  return `${productId}:${variantId ?? ''}`
+}
+
+function sameItems(a: PendingCheckout, b: PendingCheckout): boolean {
+  const list = (checkout: PendingCheckout) =>
+    checkoutItems(checkout)
+      .map((item) => `${itemKey(item.product_id, item.variant_id)}*${item.quantity}`)
+      .sort()
+      .join()
+  return list(a) === list(b)
+}
+
+/** Pieces that can be sold, or null when the shop does not count them. */
+function stockLeft(product: CatalogItem['product'], variant: ProductVariant | null): number | null {
+  if (variant) {
+    return shouldValidateVariantStock(product, variant) ? effectiveVariantStockQty(product, variant) : null
+  }
+  return shouldValidateProductStock(product) ? effectiveProductStockQty(product) : null
+}
+
 function describeLine(line: ConversationHistoryLine): Record<string, unknown> {
   if (line.role === 'customer') return { customer: line.text }
   if (!line.shown) return { shop: line.text }
@@ -277,11 +312,13 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   const facts: string[] = []
   let sent: { message: string; cards: CatalogMatch[] } | null = null
   let helpline = false
-  let payment: SalesAgentResult['payment'] = null
+  let payment: Payment | null = null
   let foundOrder = /\b[A-Z]{3}\d{2}-\d+\b/.test(shopSaid)
   let wordingChecked = false
   let helplineRefused = false
   let changeQuestioned = false
+  let addressGiven = false
+  const lastShopText = history.filter((line) => line.role === 'store' && !line.shown).pop()?.text ?? ''
   let measureQuestioned = false
   const searched = new Set<string>()
 
@@ -343,11 +380,8 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     const total = checkoutTotal(open)
     const missing = missingAddressFields(open.address ?? emptyAddressDraft(input.customerPhone ?? ''))
     return {
-      item: open.title,
-      productId: open.product_id,
-      variantId: open.variant_id,
-      quantity: open.quantity,
-      total: total == null ? 'no longer available' : formatMoney(total, currency),
+      items: describeItems(checkoutItems(open)),
+      total: total == null ? 'an item is no longer available' : formatMoney(total, currency),
       address: open.address,
       stillNeeded: missing,
       step:
@@ -357,16 +391,88 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     }
   }
 
-  function checkoutTotal(open: PendingCheckout): number | null {
-    const found = resolveItem(open.product_id, open.variant_id)
+  function describeItems(items: CheckoutItem[]) {
+    return items.map((item) => {
+      const price = itemTotal(item)
+      return {
+        item: item.title,
+        productId: item.product_id,
+        variantId: item.variant_id,
+        quantity: item.quantity,
+        price: price == null ? 'no longer available' : formatMoney(price, currency),
+      }
+    })
+  }
+
+  function itemTotal(item: CheckoutItem): number | null {
+    const found = resolveItem(item.product_id, item.variant_id)
     if ('error' in found) return null
-    return variantSellingPrice(found.item.product.base_price, found.variant) * open.quantity
+    return variantSellingPrice(found.item.product.base_price, found.variant) * item.quantity
+  }
+
+  function itemsTotal(items: CheckoutItem[]): number | null {
+    let sum = 0
+    for (const item of items) {
+      const price = itemTotal(item)
+      if (price == null) return null
+      sum += price
+    }
+    return sum
+  }
+
+  const toPayment = (open: PendingCheckout, total: number): Payment => ({
+    checkout: open,
+    total,
+    items: checkoutItems(open).map((item) => ({ ...item, price: itemTotal(item) ?? 0 })),
+  })
+
+  const checkoutTotal = (open: PendingCheckout) => itemsTotal(checkoutItems(open))
+
+  /** Reads "18:84*1, 20:107*2" into items that can all be bought now. */
+  function readItems(text: string): CheckoutItem[] | { error: string } | { orderOnWebsite: true; next: string } {
+    const items = new Map<string, CheckoutItem>()
+    for (const part of text.split(',').map((row) => row.trim()).filter(Boolean)) {
+      const match = /^(\d+)(?::(\d+))?\s*(?:[*x×]\s*(\d+))?$/i.exec(part)
+      if (!match) return { error: `"${part}" is not productId:variantId*pieces.` }
+      const found = resolveItem(idArg(match[1]), idArg(match[2]))
+      if ('error' in found) return found
+      const { product } = found.item
+      const { variant } = found
+      if ((product.customer_photo_count ?? 0) > 0 || !paysInChat) {
+        return {
+          orderOnWebsite: true,
+          next: `${product.name} is ordered on the website. Attach its card and tell them to order from the link.`,
+        }
+      }
+      const key = itemKey(Number(product.id), variant ? Number(variant.id) : null)
+      const quantity = (items.get(key)?.quantity ?? 0) + Number(match[3] ?? 1)
+      const title = variant ? `${product.name} — ${variant.name}` : product.name
+      if (quantity < 1 || quantity > MAX_QUANTITY) {
+        return { error: `Each item can be 1 to ${MAX_QUANTITY} pieces here.` }
+      }
+      const left = stockLeft(product, variant)
+      if (left != null && quantity > left) {
+        return { error: `Only ${left} left of ${title}. Tell the customer and ask if ${left} is fine.` }
+      }
+      items.set(key, {
+        product_id: Number(product.id),
+        variant_id: variant ? Number(variant.id) : null,
+        quantity,
+        title,
+      })
+    }
+    if (items.size === 0) return { error: 'List the items they want. To drop everything, use cancel_checkout.' }
+    if (items.size > MAX_CHECKOUT_ITEMS) return { error: `At most ${MAX_CHECKOUT_ITEMS} different items per order.` }
+    return [...items.values()]
   }
 
   /** Stores the checkout. A complete address moves it to payment. */
   async function putCheckout(next: PendingCheckout, before: PendingCheckout | null): Promise<unknown> {
     const total = checkoutTotal(next)
-    if (total == null) return { error: 'That item is no longer available.' }
+    if (total == null) {
+      const gone = checkoutItems(next).filter((item) => itemTotal(item) == null).map((item) => item.title)
+      return { error: `No longer available: ${gone.join(', ')}. Tell them, and call start_checkout with the rest if they still want it.` }
+    }
     const missing = missingAddressFields(next.address ?? emptyAddressDraft(input.customerPhone ?? ''))
     const ready: PendingCheckout = { ...next, status: missing.length > 0 ? 'need_address' : 'awaiting_proof' }
     if (!(await deps.saveCheckout(ready))) {
@@ -377,13 +483,13 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       payment = null
       return { ...describeCheckout(ready), next: `Ask for all of these together in one message: ${missing.join(', ')}.` }
     }
-    const alreadyAsked = before?.status === 'awaiting_proof' && checkoutTotal(before) === total
-    if (!alreadyAsked || payment) payment = { checkout: ready, total }
+    const alreadyAsked = before?.status === 'awaiting_proof' && sameItems(before, ready) && checkoutTotal(before) === total
+    if (!alreadyAsked || payment) payment = toPayment(ready, total)
     return {
       ...describeCheckout(ready),
       next: alreadyAsked
         ? 'Saved. The payment request they already have is still right.'
-        : 'Address complete. The payment QR and amount are sent automatically after your message.',
+        : 'The payment QR, items and amount are sent automatically after your message.',
     }
   }
 
@@ -450,43 +556,59 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     }
 
     if (chatCheckout && name === 'start_checkout') {
+      const items = readItems(textArg(args, 'items'))
       if (textArg(args, 'intent') === 'only_asking') {
-        return { error: 'Not started: they only asked. Answer the question with send_reply.' }
-      }
-      const found = resolveItem(idArg(args.productId), idArg(args.variantId))
-      if ('error' in found) return found
-      const { item, variant } = found
-      const quantity = idArg(args.quantity) ?? 1
-      if (quantity > MAX_QUANTITY) return { error: `At most ${MAX_QUANTITY} pieces can be ordered here.` }
-      if ((item.product.customer_photo_count ?? 0) > 0 || !paysInChat) {
+        const total = Array.isArray(items) ? itemsTotal(items) : null
         return {
-          orderOnWebsite: true,
-          next: 'This is ordered on the website. Attach its card and tell them to order from the link.',
+          error: 'Not started: they only asked. Answer the question with send_reply.',
+          ...(Array.isArray(items) && total != null
+            ? { items: describeItems(items), totalIfTheyBuy: formatMoney(total, currency) }
+            : {}),
         }
       }
-      const meant = variant ? missedMeasure(customerText, item, variant) : null
-      if (meant && !measureQuestioned) {
-        measureQuestioned = true
-        return {
-          error: `Not started. The customer asked for ${meant.name}, which exists: variantId ${Number(meant.id)}. You picked ${variant?.name}. Call start_checkout with the right one.`,
+      if (!Array.isArray(items)) return items
+
+      const open = checkout ? checkoutItems(checkout) : []
+      const inList = (list: CheckoutItem[], item: CheckoutItem) =>
+        list.some((row) => itemKey(row.product_id, row.variant_id) === itemKey(item.product_id, item.variant_id))
+      const added = items.filter((item) => !inList(open, item))
+      const removed = open.filter((item) => !inList(items, item))
+
+      if (!measureQuestioned) {
+        for (const item of added) {
+          const row = byId.get(item.product_id)
+          const picked = row?.variants.find((variant) => Number(variant.id) === item.variant_id)
+          const meant = row && picked ? missedMeasure(customerText, row, picked) : null
+          if (!meant) continue
+          measureQuestioned = true
+          return {
+            error: `Not started. The customer asked for ${meant.name}, which exists: variantId ${Number(meant.id)}. You picked ${picked?.name}. Call start_checkout with the right one.`,
+          }
         }
       }
-      const otherItem =
-        checkout?.product_id !== Number(item.product.id) ||
-        (checkout?.variant_id ?? null) !== (variant ? Number(variant.id) : null)
-      if (checkout?.status === 'awaiting_proof' && otherItem && !changeQuestioned) {
+      const paying = checkout?.status === 'awaiting_proof'
+      if (!changeQuestioned && (removed.length > 0 || (paying && added.length > 0))) {
         changeQuestioned = true
+        const names = (list: CheckoutItem[]) => list.map((item) => item.title).join(', ')
         return {
-          error: `Not changed. They were already asked to pay for ${checkout.title}. If the newest message only asks whether another item, size or option exists, answer it with send_reply and ask if they want to change. Only if they said they want ${item.product.name} ${variant?.name ?? ''} instead, call start_checkout again.`,
+          error: [
+            'Not changed yet.',
+            paying ? `They were already asked to pay for ${names(open)}.` : '',
+            'If the newest message only asks whether an item, size or option exists, answer it with send_reply and ask if they want it.',
+            removed.length > 0
+              ? `Your list drops ${names(removed)}. If they still want that too, call start_checkout again with it included. Leave it out only if they no longer want it or are swapping it.`
+              : `If they said they want ${names(added)} as well, call start_checkout again now with the same list. Do not ask them to confirm.`,
+          ]
+            .filter(Boolean)
+            .join(' '),
         }
       }
+      const [first, ...more] = items
       return putCheckout(
         {
           status: 'need_address',
-          product_id: Number(item.product.id),
-          variant_id: variant ? Number(variant.id) : null,
-          quantity,
-          title: variant ? `${item.product.name} — ${variant.name}` : item.product.name,
+          ...first,
+          ...(more.length > 0 ? { more_items: more } : {}),
           address: checkout?.address ?? null,
           created_at: new Date().toISOString(),
         },
@@ -496,6 +618,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
 
     if (chatCheckout && name === 'save_address') {
       if (!checkout) return { error: 'No open checkout. Call start_checkout first.' }
+      addressGiven = true
       const patch: Partial<PendingCheckoutAddress> = {}
       for (const key of ['name', 'address', 'city', 'district', 'state', 'postcode'] as const) {
         const value = textArg(args, key)
@@ -513,7 +636,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       if (!checkout || checkout.status !== 'awaiting_proof' || total == null) {
         return { error: 'There is no checkout waiting for payment.' }
       }
-      payment = { checkout, total }
+      payment = toPayment(checkout, total)
       return { ok: true, next: 'The payment request is sent right after your message.' }
     }
 
@@ -555,6 +678,13 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     )
     if (!wordingChecked) {
       wordingChecked = true
+      // An address has no language of its own, but its labels look English.
+      const wasEnglish = hasEnglishSentence(lastShopText)
+      if (addressGiven && lastShopText && wasEnglish !== hasEnglishSentence(message)) {
+        problems.push(
+          `They only sent an address. Keep the language of your last message, which was ${wasEnglish ? 'English' : 'not English'}: ${JSON.stringify(lastShopText)}`
+        )
+      }
       problems.push(...wordingProblems({ message, customerText: customerSaid, newestText: customerText, language, cards }))
     }
     if (problems.length > 0) {

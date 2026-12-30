@@ -18,6 +18,7 @@ import { parseStoredPaymentConfig, toPublicPaymentMethods } from '../../payments
 import { assertPaymentProofUrlForStore } from '../../payments/lib/payment-proof-url.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import type { Store } from '../../stores/types/store.types.js'
+import { notifyWhatsAppChat } from '../../notifications/services/send-store-notification.service.js'
 import { uploadPaymentProof } from '../../uploads/services/upload-payment-proof.service.js'
 import { downloadWhatsAppMedia } from '../../whatsapp/services/whatsapp-media.service.js'
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
@@ -25,6 +26,7 @@ import type { WhatsAppConversation } from '../../whatsapp/types/whatsapp-chat.ty
 import {
   fillSingleMissingField,
   isAddressAlreadySaid,
+  checkoutItems,
   isCheckoutExpired,
   isProductQuestion,
   lastCheckoutProduct,
@@ -40,12 +42,14 @@ import {
   parsePendingCheckout,
   readImageDecision,
   variantForSize,
+  type CheckoutItem,
   type PendingCheckout,
 } from '../pending-checkout.js'
 import { extractAskedSize } from '../agent/inbox-agent-tools.js'
 import {
   claimWhatsAppPendingCheckout,
   clearWhatsAppPendingCheckout,
+  markStaffWaiting,
   saveWhatsAppPendingCheckout,
 } from '../repositories/conversation-ai.repository.js'
 import { filterSessionHistory, orderConfirmedAfter } from './conversation-history.service.js'
@@ -66,6 +70,8 @@ Use an empty string when a field is missing. Do not invent a PIN, city, district
 
 const ADDRESS_PROMPT = checkoutTurnPrompt('delivery details')
 const CHOICE_PROMPT = checkoutTurnPrompt('a payment choice: website link or pay here on WhatsApp')
+
+const MAX_CAPTION = 1000
 
 const UNAVAILABLE_CODES = new Set([
   'INSUFFICIENT_STOCK',
@@ -150,8 +156,20 @@ async function clear(storeId: number, conversationId: number): Promise<void> {
   await clearWhatsAppPendingCheckout({ storeId, conversationId })
 }
 
+/** The first item, with the total of everything in the checkout. Null when any item cannot be sold. */
 async function loadOffer(store: Store, checkout: PendingCheckout): Promise<Offer | null> {
-  const product = await findProductById(checkout.product_id)
+  const [first, ...more] = await Promise.all(checkoutItems(checkout).map((item) => loadItemOffer(store, item)))
+  if (!first) return null
+  let total = first.total
+  for (const offer of more) {
+    if (!offer || requiresCustomerPhotos(offer.product)) return null
+    total += offer.total
+  }
+  return { ...first, total }
+}
+
+async function loadItemOffer(store: Store, item: CheckoutItem): Promise<Offer | null> {
+  const product = await findProductById(item.product_id)
   if (!product || product.store_id !== store.id || !product.is_active || product.status !== 'active') {
     return null
   }
@@ -159,8 +177,8 @@ async function loadOffer(store: Store, checkout: PendingCheckout): Promise<Offer
   const grouped = await findVariantsByProductIds([product.id])
   const sellable = (grouped.get(product.id) ?? []).filter((variant) => isVariantSellable(product, variant))
   let variant: ProductVariant | null = null
-  if (checkout.variant_id) {
-    variant = sellable.find((row) => row.id === checkout.variant_id) ?? null
+  if (item.variant_id) {
+    variant = sellable.find((row) => row.id === item.variant_id) ?? null
     if (!variant) return null
   } else if (sellable.length > 0) {
     return null
@@ -172,7 +190,7 @@ async function loadOffer(store: Store, checkout: PendingCheckout): Promise<Offer
     product,
     sellable,
     variant,
-    total: variantSellingPrice(product.base_price, variant) * checkout.quantity,
+    total: variantSellingPrice(product.base_price, variant) * item.quantity,
     url: productUrl(store, product, variant?.id ?? null),
   }
 }
@@ -190,19 +208,22 @@ export async function sendPaymentRequest(input: {
   const vpa = methods.upi.vpa?.trim() || 'the shop UPI id'
   const message = [
     input.details,
-    `Pay ${amount} to ${vpa}.\nAfter you pay, send the payment success screenshot here.`,
+    // On its own line, so the UPI id can be copied.
+    `Pay ${amount} to:\n${vpa}\n\nAfter you pay, send the payment success screenshot here.`,
   ]
     .filter(Boolean)
     .join('\n\n')
   const qr = methods.upi.qr_image_url?.trim()
-  if (!qr) {
+  // A photo caption has a length limit; a long order goes as text above the QR.
+  const tooLong = message.length > MAX_CAPTION
+  if (!qr || tooLong) {
     await reply({
       storeId: input.store.id,
       conversationId: input.conversationId,
       to: input.to,
       message,
     })
-    return
+    if (!qr) return
   }
 
   try {
@@ -211,10 +232,11 @@ export async function sendPaymentRequest(input: {
       conversationId: input.conversationId,
       customerWaNumber: input.to,
       imageUrl: qr,
-      caption: message,
+      caption: tooLong ? `Pay ${amount}` : message,
     })
   } catch (err) {
     console.error('[inbox-ai] checkout QR send failed', err)
+    if (tooLong) return
     await reply({
       storeId: input.store.id,
       conversationId: input.conversationId,
@@ -662,6 +684,31 @@ export async function handleWhatsAppCheckoutText(input: {
   return true
 }
 
+/** They may already have paid, so a person has to take over. */
+async function handOverUnavailable(store: Store, conversation: WhatsAppConversation): Promise<void> {
+  await reply({
+    storeId: store.id,
+    conversationId: conversation.id,
+    to: conversation.customer_wa_number,
+    message:
+      'Something in your order is not available any more, so the order is not placed. The shop team will contact you here. If you have already paid, they will sort that out with you.',
+  })
+  try {
+    await markStaffWaiting({ channel: 'whatsapp', storeId: store.id, conversationId: conversation.id })
+    await notifyWhatsAppChat({
+      storeId: store.id,
+      storeSlug: store.slug,
+      conversationId: conversation.id,
+      preview: 'Sent a payment screenshot, but an item is no longer available',
+      senderLabel: conversation.customer_name?.trim() || conversation.customer_wa_number,
+      customerPhone: conversation.customer_wa_number,
+      title: 'Customer waiting',
+    })
+  } catch (err) {
+    console.error('[inbox-ai] could not alert the shop', err)
+  }
+}
+
 /** Returns true when the photo was handled as payment proof. */
 export async function handleWhatsAppCheckoutImage(input: {
   storeId: number
@@ -698,12 +745,7 @@ export async function handleWhatsAppCheckoutImage(input: {
   if (checkout.status !== 'awaiting_proof') return false
   if (!offer || !checkout.address) {
     await clear(store.id, conversation.id)
-    await reply({
-      storeId: store.id,
-      conversationId: conversation.id,
-      to: conversation.customer_wa_number,
-      message: 'That item is not available to order right now.',
-    })
+    await handOverUnavailable(store, conversation)
     return true
   }
 
@@ -760,13 +802,11 @@ export async function handleWhatsAppCheckoutImage(input: {
       const order = await createOrder(store.id, store.currency, {
         whatsapp_number: conversation.customer_wa_number,
         name: checkout.address.name,
-        items: [
-          {
-            product_id: checkout.product_id,
-            quantity: checkout.quantity,
-            ...(checkout.variant_id ? { variant_id: checkout.variant_id } : {}),
-          },
-        ],
+        items: checkoutItems(checkout).map((item) => ({
+          product_id: item.product_id,
+          quantity: item.quantity,
+          ...(item.variant_id ? { variant_id: item.variant_id } : {}),
+        })),
         payment_method: 'upi',
         payment_proof_url: proofUrl,
         shipping_address: checkout.address,
@@ -782,12 +822,7 @@ export async function handleWhatsAppCheckoutImage(input: {
       if (code && UNAVAILABLE_CODES.has(code)) {
         await clear(store.id, conversation.id)
         claimed = false
-        await reply({
-          storeId: store.id,
-          conversationId: conversation.id,
-          to: conversation.customer_wa_number,
-          message: 'That item is not available to order right now.',
-        })
+        await handOverUnavailable(store, conversation)
         return true
       }
       await save(store.id, conversation.id, { ...checkout, status: 'awaiting_proof' })

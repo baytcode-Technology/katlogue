@@ -9,8 +9,7 @@ import { catalogQuerySchema } from '../validations/catalog.validation.js'
 import { createOrder } from '../../orders/controllers/create-order.controller.js'
 import { getPublicOrderStatus } from '../../orders/controllers/get-public-order-status.controller.js'
 import { storefrontCreateOrderSchema } from '../../orders/validations/storefront-order.validation.js'
-import { getPublicCustomerByPhone } from '../../customers/controllers/get-public-customer-by-phone.controller.js'
-import { publicCustomerByPhoneQuerySchema } from '../../customers/validations/customer.validation.js'
+import { AppError } from '../../../shared/errors/app.error.js'
 import { publicOrderStatusQuerySchema } from '../../payments/validations/payment-config.validation.js'
 import { verifyRazorpayPaymentBodySchema } from '../../payments/validations/verify-razorpay-payment.validation.js'
 import { customerPhotoUpload, paymentProofUpload } from '../../../shared/middleware/upload.middleware.js'
@@ -28,11 +27,13 @@ router.get('/store', getPublicStore)
 router.get('/catalog', validateQuery(catalogQuerySchema), getCatalog)
 router.get('/categories', getPublicCategories)
 router.get('/products', getPublicProducts)
-router.get(
-  '/customers/by-phone',
-  validateQuery(publicCustomerByPhoneQuerySchema),
-  getPublicCustomerByPhone
-)
+/**
+ * Retired: a phone number is not proof of identity, so this must never return customer data.
+ * Kept as a fixed JSON 404 because deployed storefronts treat that as "new customer".
+ */
+router.get('/customers/by-phone', (_req, _res, next) => {
+  next(new AppError(404, 'Customer not found', 'CUSTOMER_NOT_FOUND'))
+})
 router.post('/orders', validateBody(storefrontCreateOrderSchema), createOrder)
 router.post(
   '/uploads/payment-proof',

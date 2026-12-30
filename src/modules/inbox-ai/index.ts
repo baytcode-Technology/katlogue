@@ -1,1 +1,1 @@
-export { handleInboundInboxAi, pauseInboxAiForConversation, updateConversationReplyMode } from './services/handle-inbound-message.service.js'
+export { handleInboundInboxAi, handleInboundWhatsAppMedia, pauseInboxAiForConversation, updateConversationReplyMode } from './services/handle-inbound-message.service.js'

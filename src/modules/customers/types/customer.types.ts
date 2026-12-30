@@ -33,18 +33,3 @@ export type UpsertCustomerInput = {
   email?: string
   address?: Record<string, unknown>
 }
-
-export type StorefrontCustomerOrderSummary = {
-  id: number
-  order_number: string
-  total: number
-  created_at: string
-}
-
-export type PublicCustomerByPhone = {
-  id: number
-  name: string | null
-  phone_number: string
-  shipping_addresses: SavedShippingAddress[]
-  orders: StorefrontCustomerOrderSummary[]
-}

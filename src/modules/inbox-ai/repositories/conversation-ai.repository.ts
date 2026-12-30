@@ -164,6 +164,34 @@ export async function clearWhatsAppPendingCheckout(input: {
   }
 }
 
+/**
+ * Sets or clears the open checkout unless a payment is being turned into an
+ * order. Returns false when it is, so nothing can undo that claim.
+ */
+export async function changeWhatsAppPendingCheckout(input: {
+  storeId: number
+  conversationId: number
+  checkout: PendingCheckout | null
+}): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from('whatsapp_conversations')
+    .update({
+      pending_checkout: input.checkout,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('store_id', input.storeId)
+    .eq('id', input.conversationId)
+    .or('pending_checkout.is.null,pending_checkout->>status.neq.creating')
+    .select('id')
+    .maybeSingle()
+
+  if (error) {
+    throw new AppError(400, error.message, 'WHATSAPP_CHECKOUT_SAVE_FAILED')
+  }
+
+  return Boolean(data)
+}
+
 /** Moves awaiting_proof to creating. A second photo updates zero rows. */
 export async function claimWhatsAppPendingCheckout(input: {
   storeId: number

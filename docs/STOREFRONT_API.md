@@ -176,47 +176,9 @@ Lists raw active products (merchant product rows). Does **not** attach `sold_out
 
 ---
 
-## `GET /api/public/customers/by-phone?phone=...`
+## `GET /api/public/customers/by-phone` (retired)
 
-Lookup a returning customer for checkout prefill. Requires `X-Store-Slug`.
-
-**Response 200:**
-
-```json
-{
-  "success": true,
-  "data": {
-    "customer": {
-      "id": "uuid",
-      "name": "Customer name",
-      "phone_number": "919876543210",
-      "shipping_addresses": [
-        {
-          "id": "uuid",
-          "name": "Customer name",
-          "phone_number": "919876543210",
-          "address": "12 Main Street",
-          "city": "Kochi",
-          "district": "Ernakulam",
-          "state": "Kerala",
-          "postcode": "682001",
-          "created_at": "2026-06-13T10:00:00.000Z"
-        }
-      ],
-      "orders": [
-        {
-          "id": 1,
-          "order_number": "JUN26-1",
-          "total": 599,
-          "created_at": "2026-06-13T10:00:00.000Z"
-        }
-      ]
-    }
-  }
-}
-```
-
-**404** if the phone is not registered for this store.
+Always returns **404** `CUSTOMER_NOT_FOUND`. It used to return saved addresses and orders for any phone number, which exposed customer data. Storefronts should remember addresses on the customer's own device instead.
 
 ---
 

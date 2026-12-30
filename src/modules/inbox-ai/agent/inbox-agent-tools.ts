@@ -866,7 +866,7 @@ function publicProduct(
   }
 }
 
-function orderIntent(scope: OrderScope, orderNumber: string, productHint: string): ParsedCustomerIntent {
+export function orderIntent(scope: OrderScope, orderNumber: string, productHint: string): ParsedCustomerIntent {
   return {
     intent: 'order_status',
     customerLanguage: 'English',
@@ -892,7 +892,7 @@ function orderIntent(scope: OrderScope, orderNumber: string, productHint: string
   }
 }
 
-function paymentFacts(store: Store): string {
+export function paymentFacts(store: Store): string {
   const payments = parseStoredPaymentConfig(store.payment_config)
   const cod = payments.cod?.enabled === false ? 'not enabled' : 'available'
   const upi = payments.upi?.enabled && payments.upi?.vpa ? 'available at checkout' : 'not enabled'

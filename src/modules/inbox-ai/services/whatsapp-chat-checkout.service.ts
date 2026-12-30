@@ -177,16 +177,23 @@ async function loadOffer(store: Store, checkout: PendingCheckout): Promise<Offer
   }
 }
 
-async function sendPaymentRequest(input: {
+export async function sendPaymentRequest(input: {
   store: Store
   conversationId: number
   to: string
   total: number
+  /** Item and address lines, so the customer can check them before paying. */
+  details?: string
 }): Promise<void> {
   const methods = toPublicPaymentMethods(parseStoredPaymentConfig(input.store.payment_config))
   const amount = formatMoney(input.total, input.store.currency)
   const vpa = methods.upi.vpa?.trim() || 'the shop UPI id'
-  const message = `Pay ${amount} to ${vpa}.\nAfter you pay, send the payment success screenshot here.`
+  const message = [
+    input.details,
+    `Pay ${amount} to ${vpa}.\nAfter you pay, send the payment success screenshot here.`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
   const qr = methods.upi.qr_image_url?.trim()
   if (!qr) {
     await reply({
@@ -655,25 +662,26 @@ export async function handleWhatsAppCheckoutText(input: {
   return true
 }
 
+/** Returns true when the photo was handled as payment proof. */
 export async function handleWhatsAppCheckoutImage(input: {
   storeId: number
   conversationId: number
   mediaId: string
-}): Promise<void> {
+}): Promise<boolean> {
   const store = await storeRepository.findStoreById(input.storeId)
-  if (!store || !hasAiAccess(store) || !store.ai_auto_reply_enabled) return
+  if (!store || !hasAiAccess(store) || !store.ai_auto_reply_enabled) return false
 
   const conversation = await whatsappChatRepository.findConversationById({
     storeId: input.storeId,
     conversationId: input.conversationId,
   })
-  if (!conversation || conversation.reply_mode === 'manual') return
+  if (!conversation || conversation.reply_mode === 'manual') return false
 
   const checkout = parsePendingCheckout(conversation.pending_checkout)
-  if (!checkout) return
+  if (!checkout) return false
   if (isCheckoutExpired(checkout)) {
     await clear(store.id, conversation.id)
-    return
+    return false
   }
 
   const offer = await loadOffer(store, checkout)
@@ -685,9 +693,9 @@ export async function handleWhatsAppCheckoutImage(input: {
       to: conversation.customer_wa_number,
       message: frameWebsiteMessage(offer.url),
     })
-    return
+    return true
   }
-  if (checkout.status !== 'awaiting_proof') return
+  if (checkout.status !== 'awaiting_proof') return false
   if (!offer || !checkout.address) {
     await clear(store.id, conversation.id)
     await reply({
@@ -696,7 +704,7 @@ export async function handleWhatsAppCheckoutImage(input: {
       to: conversation.customer_wa_number,
       message: 'That item is not available to order right now.',
     })
-    return
+    return true
   }
 
   const amountLabel = formatMoney(offer.total, store.currency)
@@ -712,7 +720,7 @@ export async function handleWhatsAppCheckoutImage(input: {
         to: conversation.customer_wa_number,
         message: proofMessage(amountLabel),
       })
-      return
+      return true
     }
     const shot = await readPaymentScreenshot(downloaded.buffer, mimeType)
     const decision = readImageDecision({
@@ -729,17 +737,17 @@ export async function handleWhatsAppCheckoutImage(input: {
         to: conversation.customer_wa_number,
         message: proofMessage(amountLabel),
       })
-      return
+      return true
     }
 
     const next = nextCheckoutClaim(checkout)
-    if (!next) return
+    if (!next) return true
     const won = await claimWhatsAppPendingCheckout({
       storeId: store.id,
       conversationId: conversation.id,
       checkout: next,
     })
-    if (!won) return
+    if (!won) return true
     claimed = true
 
     let orderNumber = ''
@@ -780,7 +788,7 @@ export async function handleWhatsAppCheckoutImage(input: {
           to: conversation.customer_wa_number,
           message: 'That item is not available to order right now.',
         })
-        return
+        return true
       }
       await save(store.id, conversation.id, { ...checkout, status: 'awaiting_proof' })
       claimed = false
@@ -790,7 +798,7 @@ export async function handleWhatsAppCheckoutImage(input: {
         to: conversation.customer_wa_number,
         message: 'I could not place the order. Please send the payment screenshot again.',
       })
-      return
+      return true
     }
 
     try {
@@ -813,7 +821,7 @@ export async function handleWhatsAppCheckoutImage(input: {
         console.error('[inbox-ai] whatsapp checkout restore failed', restoreErr)
       }
     }
-    if (placed) return
+    if (placed) return true
     await reply({
       storeId: store.id,
       conversationId: conversation.id,
@@ -821,4 +829,5 @@ export async function handleWhatsAppCheckoutImage(input: {
       message: proofMessage(amountLabel),
     })
   }
+  return true
 }

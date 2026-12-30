@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type, type Content, type FunctionDeclaration, type Part } from '@google/genai'
+import { FunctionCallingConfigMode, GoogleGenAI, Type, type Content, type FunctionDeclaration, type Part } from '@google/genai'
 import { AppError } from '../errors/app.error.js'
 import type {
   LlmChatMessage,
@@ -6,6 +6,7 @@ import type {
   LlmProvider,
   LlmToolCall,
   LlmToolDefinition,
+  LlmToolLoopOptions,
 } from './types.js'
 
 const MAX_TOOL_ROUNDS = 3
@@ -69,8 +70,10 @@ export class GeminiProvider implements LlmProvider {
     systemPrompt: string,
     history: LlmChatMessage[],
     tools: LlmToolDefinition[],
-    runTool: (call: LlmToolCall) => Promise<unknown>
+    runTool: (call: LlmToolCall) => Promise<unknown>,
+    options: LlmToolLoopOptions = {}
   ): Promise<string> {
+    const maxRounds = options.maxRounds ?? MAX_TOOL_ROUNDS
     const contents: Content[] = history
       .filter((message) => message.role !== 'system')
       .map((message) => ({
@@ -85,16 +88,28 @@ export class GeminiProvider implements LlmProvider {
     const declarations = tools.map(toFunctionDeclaration)
 
     try {
-      for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+      for (let round = 0; round < maxRounds; round += 1) {
         const response = await this.client.models.generateContent({
           model: this.model,
           contents,
           config: {
             systemInstruction: systemPrompt,
-            temperature: 0.4,
+            temperature: options.temperature ?? 0.4,
             maxOutputTokens: 1024,
             thinkingConfig: { thinkingBudget: 0 },
             tools: [{ functionDeclarations: declarations }],
+            ...(options.requireTool
+              ? {
+                  toolConfig: {
+                    functionCallingConfig: {
+                      mode: FunctionCallingConfigMode.ANY,
+                      ...(options.finalTool && round >= (options.finalAfter ?? maxRounds)
+                        ? { allowedFunctionNames: [options.finalTool] }
+                        : {}),
+                    },
+                  },
+                }
+              : {}),
           },
         })
 
@@ -125,6 +140,7 @@ export class GeminiProvider implements LlmProvider {
           })
         }
         contents.push({ role: 'user', parts: responseParts })
+        if (options.isDone?.()) return ''
       }
 
       throw new AppError(502, 'AI tool loop did not finish', 'LLM_REQUEST_FAILED')

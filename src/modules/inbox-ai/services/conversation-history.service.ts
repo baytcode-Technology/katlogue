@@ -17,18 +17,20 @@ export async function fetchRecentConversationHistory(input: {
   channel: InboxAiChannel
   storeId: number
   conversationId: number
+  limit?: number
 }): Promise<ConversationHistoryLine[]> {
+  const limit = input.limit ?? SESSION_FETCH_LIMIT
   const messages =
     input.channel === 'whatsapp'
       ? await whatsappChatRepository.listMessages({
           storeId: input.storeId,
           conversationId: input.conversationId,
-          limit: SESSION_FETCH_LIMIT,
+          limit,
         })
       : await instagramChatRepository.listMessages({
           storeId: input.storeId,
           conversationId: input.conversationId,
-          limit: SESSION_FETCH_LIMIT,
+          limit,
         })
 
   return messages
@@ -42,12 +44,22 @@ export async function fetchRecentConversationHistory(input: {
       if (!trimmed) return null
       const role: ConversationHistoryLine['role'] =
         m.direction === 'inbound' ? 'customer' : 'store'
+      const id = Number(m.id)
       const at: string | null = m.timestamp ?? m.created_at ?? null
       const shown =
         role === 'store' && 'raw_payload' in m ? shownFromPayload(m.raw_payload) : null
-      return shown ? { role, text: trimmed, at, shown } : { role, text: trimmed, at }
+      const line: ConversationHistoryLine = { id, role, text: trimmed, at }
+      if (role === 'customer' && 'type' in m && m.type !== 'text') line.media = String(m.type)
+      if (role === 'store' && !('raw_payload' in m && isAutoReplyPayload(m.raw_payload))) {
+        line.staff = true
+      }
+      return shown ? { ...line, shown } : line
     })
     .filter((line): line is ConversationHistoryLine => line !== null)
+}
+
+function isAutoReplyPayload(raw: unknown): boolean {
+  return Boolean(raw) && typeof raw === 'object' && (raw as { source?: unknown }).source === 'inbox_ai'
 }
 
 function shownFromPayload(raw: unknown): ConversationHistoryLine['shown'] {
@@ -115,6 +127,27 @@ export function filterSessionHistory(
     if (Number.isNaN(time)) return true
     return nowMs - time <= SESSION_MAX_AGE_MS
   })
+}
+
+/**
+ * Customer messages nobody has answered yet, and everything before them.
+ * With no record of the last answer (a restart), that is what follows the last shop line.
+ * A reply typed by staff always settles what came before it.
+ */
+export function splitNewMessages(
+  lines: ConversationHistoryLine[],
+  answeredUpToId: number | null
+): { fresh: ConversationHistoryLine[]; history: ConversationHistoryLine[] } {
+  const lastShopLine = lines.map((line) => line.role).lastIndexOf('store')
+  const lastStaffLine = lines.map((line) => Boolean(line.staff)).lastIndexOf(true)
+  const isFresh = (line: ConversationHistoryLine, index: number) =>
+    line.role === 'customer' &&
+    index > lastStaffLine &&
+    (answeredUpToId != null ? (line.id ?? 0) > answeredUpToId : index > lastShopLine)
+  return {
+    fresh: lines.filter(isFresh),
+    history: lines.filter((line, index) => !isFresh(line, index)),
+  }
 }
 
 export type LastShownProductRef = {

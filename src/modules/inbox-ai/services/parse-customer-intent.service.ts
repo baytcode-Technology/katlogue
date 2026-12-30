@@ -87,10 +87,16 @@ export type ParsedCustomerIntent = {
 }
 
 export type ConversationHistoryLine = {
+  /** Database id of the message. */
+  id?: number
   role: 'customer' | 'store'
   text: string
   /** When the message was sent. Used to ignore chat from a previous visit. */
   at?: string | null
+  /** Type of an inbound photo, voice note, file, and so on. */
+  media?: string
+  /** Written by a person in the shop, not by automatic replies. */
+  staff?: boolean
   /** Product card this store message carried (inbox AI only). */
   shown?: { productId: number; variantId: number | null; title: string } | null
 }

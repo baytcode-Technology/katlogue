@@ -5,7 +5,7 @@ import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-ch
 import type { WhatsAppConversation } from '../../whatsapp/types/whatsapp-chat.types.js'
 import { loadCatalog } from '../agent/sales-agent-catalog.js'
 import { runSalesAgent, salesCardCaption } from '../agent/sales-agent.js'
-import { isCheckoutExpired, parsePendingCheckout, type PendingCheckout } from '../pending-checkout.js'
+import { checkoutItems, isCheckoutExpired, parsePendingCheckout, type PendingCheckout } from '../pending-checkout.js'
 import {
   changeWhatsAppPendingCheckout,
   clearWhatsAppPendingCheckout,
@@ -194,7 +194,7 @@ export async function replyWithSalesAgent(input: {
     }
 
     if (result.payment) {
-      const { checkout, total } = result.payment
+      const { checkout, total, items } = result.payment
       const address = checkout.address
       await sendPaymentRequest({
         store,
@@ -202,7 +202,12 @@ export async function replyWithSalesAgent(input: {
         to: whatsapp.customer_wa_number,
         total,
         details: [
-          `${checkout.title} × ${checkout.quantity} = ${formatMoney(total, store.currency)}`,
+          ...items.map((item) =>
+            items.length === 1
+              ? `${item.title} × ${item.quantity} = ${formatMoney(total, store.currency)}`
+              : `• ${item.title} × ${item.quantity} = ${formatMoney(item.price, store.currency)}`
+          ),
+          items.length > 1 ? `Total: ${formatMoney(total, store.currency)}` : '',
           address
             ? `Deliver to: ${[address.name, address.address, address.city, address.district, address.state, address.postcode]
                 .filter((part, index, all) => part && all.indexOf(part) === index)

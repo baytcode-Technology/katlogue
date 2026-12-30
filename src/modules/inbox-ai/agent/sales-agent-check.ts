@@ -5,7 +5,7 @@ const MONEY =
   /(?:[₹$€£]|\b(?:rs|inr|aed|sar|qar|omr|kwd|bhd|usd|eur|gbp)\b\.?)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:[₹$€£]|\/-|\b(?:rs|rupees|roopa|inr|aed|sar|qar|omr|kwd|bhd|usd|eur|gbp)\b)/gi
 const ORDER_NUMBER = /\b[A-Z]{3}\d{2}-\d+\b/g
 /** Orders exist only after the payment screenshot is checked. */
-const BOOKED_CLAIM = /\b(?:order\s+)?(?:book|confirm|place)\s+(?:cheythu|aayi|ayi|aakki)\b(?!\s*(?:illa|tharam))|\b(?:is|has been|have) (?:now )?booked\b/i
+const BOOKED_CLAIM = /\b(?:order\s+)?(?:book|confirm|place)\s+(?:cheythu|aayi|ayi|aakki)\b(?!\s*(?:illa|tharam))|\b(?:is|has been|have) (?:now )?booked\b|(?:^|[.!?]\s*)booked\b|['’]ve booked\b|\bbook (?:kar )?(?:kiya|kiye|diya|diye|ho gay[ae])\b/i
 const LINK = /https?:\/\/[^\s)]+/gi
 const INDIC_OR_ARABIC = /[\u0600-\u06FF\u0900-\u0DFF]/
 
@@ -17,6 +17,11 @@ export function readsAsEnglish(text: string): boolean {
   const words = text.match(/[A-Za-z']+/g) ?? []
   const glue = words.filter((word) => ENGLISH_GLUE.test(word)).length
   return glue >= 3 && glue / words.length >= 0.25
+}
+
+/** Words only an English sentence has. Works on a reply that is mostly product names or a list of fields. */
+export function hasEnglishSentence(text: string): boolean {
+  return /\b(?:the|your|you|are|have)\b/i.test(text)
 }
 
 function asNumber(value: string): number {
@@ -106,6 +111,9 @@ export function wordingProblems(input: {
   const otherLanguage = input.language !== '' && !/^english$/i.test(input.language)
   if (otherLanguage && readsAsEnglish(input.message)) {
     problems.push(`The customer writes ${input.language} but your message is English. Write it in ${input.language}.`)
+  }
+  if (/\bcheckout\b|\bpayment request\b|\baddress complete\b/i.test(input.message)) {
+    problems.push('Words like "checkout", "payment request" and "address complete" sound like a system. Say it the way a shopkeeper would.')
   }
   if (INDIC_OR_ARABIC.test(input.message) && !INDIC_OR_ARABIC.test(input.customerText)) {
     problems.push('The customer typed in English letters. Write the reply in English letters too.')

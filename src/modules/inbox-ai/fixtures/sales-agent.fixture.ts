@@ -9,7 +9,7 @@ import type { LlmProvider } from '../../../shared/llm/types.js'
 import type { Product } from '../../products/types/product.types.js'
 import type { ProductVariant } from '../../products/types/product-variant.types.js'
 import type { Store } from '../../stores/types/store.types.js'
-import type { PendingCheckout } from '../pending-checkout.js'
+import { checkoutItems, parsePendingCheckout, type PendingCheckout } from '../pending-checkout.js'
 import { searchItems, type CatalogItem } from '../agent/sales-agent-catalog.js'
 import { runSalesAgent, salesCardCaption } from '../agent/sales-agent.js'
 import { splitNewMessages } from '../services/conversation-history.service.js'
@@ -207,8 +207,8 @@ await test('changing the item during payment keeps the address and asks for the 
   const out = await turn({
     catalog: clothes, said: 'Linen shirt mathi', checkout: paying(),
     steps: [
-      ['start_checkout', { productId: 8, variantId: 18, quantity: 2 }],
-      ['start_checkout', { productId: 8, variantId: 18, quantity: 2 }],
+      ['start_checkout', { items: '8:18*2' }],
+      ['start_checkout', { items: '8:18*2' }],
       ['send_reply', { message: 'Sheri sir, maatti.', cards: '' }],
     ],
   })
@@ -220,7 +220,7 @@ await test('changing the item during payment keeps the address and asks for the 
 await test('asking about another option during payment changes nothing', async () => {
   const out = await turn({
     catalog: clothes, said: 'Ith size m alle sm undo', checkout: paying(),
-    steps: [['start_checkout', { productId: 8, variantId: 18, quantity: 1 }], ['send_reply', { message: 'Und sir, maattano?', cards: '' }]],
+    steps: [['start_checkout', { items: '8:18*1' }], ['send_reply', { message: 'Und sir, maattano?', cards: '' }]],
   })
   assert.match(out.outputs[0].error, /Not changed/)
   assert.equal(out.checkout?.product_id, 18)
@@ -264,7 +264,7 @@ await test('sold out options cannot be sent or booked', async () => {
   const out = await turn({
     catalog: clothes, said: 'light green S',
     steps: [
-      ['start_checkout', { productId: 18, variantId: 89, quantity: 1 }],
+      ['start_checkout', { items: '18:89*1' }],
       ['send_reply', { message: 'Ithu nokku.', cards: '18:89' }],
       ['send_reply', { message: 'Athu theernnu sir.', cards: '' }],
     ],
@@ -306,7 +306,7 @@ console.log('mistakes seen with the real model')
 await test('a question never starts an order', async () => {
   const out = await turn({
     catalog: electronics, said: 'mixer undo',
-    steps: [['start_checkout', { intent: 'only_asking', productId: 31, variantId: 312, quantity: 1 }], ['send_reply', { message: 'Und sir.', cards: '31:312' }]],
+    steps: [['start_checkout', { intent: 'only_asking', items: '31:312*1' }], ['send_reply', { message: 'Und sir.', cards: '31:312' }]],
   })
   assert.match(out.outputs[0].error, /only asked/)
   assert.equal(out.checkout, null)
@@ -380,12 +380,114 @@ await test('"cancelled" cannot be said while the checkout is open', async () => 
   assert.equal(out.helpline, false)
 })
 
+await test('an address keeps the language of the chat, both ways', async () => {
+  const reply = (text: string): Step => ['send_reply', { language: 'English', message: text, cards: '' }]
+  const english = 'Address received. Payment details are below, please pay and send the screenshot.'
+  const run = (before: string, first: string, ...then: Step[]) => turn({
+    catalog: clothes, said: 'Name: Nuaim\nPin: 688538', checkout: paying({ status: 'need_address' }),
+    history: [{ role: 'store', text: before }],
+    steps: [['save_address', { name: 'Nuaim', postcode: '688538' }], reply(first), ...then],
+  })
+  assert.equal((await run('Sheri sir, address ayakkamo?', english, reply('Address kitti sir.'))).message, 'Address kitti sir.')
+  assert.equal((await run('Got 1 Preethi Mixer Grinder (750W) and 1 65W Fast Charger. Please send your name, full address, city, district, state, and PIN.', 'Thanks, Nuaim. Payment details ayachittundu.', reply(english))).message, english)
+})
+
+console.log('several products in one order')
+
+const twoItems: Step = ['start_checkout', { intent: 'told_us_to_book', items: '8:18*1, 9*2' }]
+
+await test('the shirt and pant chat: both are kept, paid for and shown', async () => {
+  const booked = await turn({
+    catalog: clothes, said: 'ee shirtum teeyum okay, tee 2 ennam',
+    steps: [twoItems, ['send_reply', { message: 'Sheri sir, address ayakkamo?', cards: '' }]],
+  })
+  assert.equal(booked.checkout?.more_items?.length, 1)
+  const stored = parsePendingCheckout(JSON.parse(JSON.stringify(booked.checkout)))
+  assert.equal(checkoutItems(stored!).length, 2)
+  const paid = await turn({
+    catalog: clothes, said: 'Nuaim Mannancherry Alappuzha Kerala 688538', checkout: stored,
+    steps: [['save_address', address], ['send_reply', { message: 'Address kitti.', cards: '' }]],
+  })
+  assert.equal(paid.payment?.total, 566 + 299 * 2)
+  assert.deepEqual(paid.payment?.items.map((row) => row.price), [566, 598])
+})
+
+await test('booking a second item can not silently drop the first', async () => {
+  const open = paying({ status: 'need_address', address: null })
+  const steps: Step[] = [
+    ['start_checkout', { intent: 'told_us_to_book', items: '9*1' }],
+    ['start_checkout', { intent: 'told_us_to_book', items: '18:84*1, 9*1' }],
+    ['send_reply', { message: 'Sheri sir, address ayakkamo?', cards: '' }],
+  ]
+  const out = await turn({ catalog: clothes, said: 'tee koodi venam', checkout: open, steps })
+  assert.match(out.outputs[0].error, /drops METRONAUT/)
+  assert.equal(checkoutItems(out.checkout!).length, 2)
+})
+
+await test('adding an item during payment asks for the new total, removing one works too', async () => {
+  const add = await turn({
+    catalog: clothes, said: 'tee koodi venam', checkout: paying(),
+    steps: [
+      ['start_checkout', { intent: 'changed_open_checkout', items: '18:84*1, 9*1' }],
+      ['start_checkout', { intent: 'changed_open_checkout', items: '18:84*1, 9*1' }],
+      ['send_reply', { message: 'Sheri sir.', cards: '' }],
+    ],
+  })
+  assert.equal(add.payment?.total, 698)
+  const drop = await turn({
+    catalog: clothes, said: 'shirt venda, tee mathi', checkout: add.checkout,
+    steps: [
+      ['start_checkout', { intent: 'changed_open_checkout', items: '9*1' }],
+      ['start_checkout', { intent: 'changed_open_checkout', items: '9*1' }],
+      ['send_reply', { message: 'Sheri sir.', cards: '' }],
+    ],
+  })
+  assert.equal(drop.payment?.total, 299)
+  assert.equal(drop.checkout?.more_items, undefined)
+})
+
+await test('nothing is called booked before the payment is checked', async () => {
+  for (const message of ['Booked: 1 tee.', "Sure. I've booked both.", 'Dono book kiye hain.']) {
+    const out = await turn({ catalog: clothes, said: 'ok', steps: [['send_reply', { message, cards: '' }]] })
+    assert.match(out.outputs[0].problems[0], /No order is placed/)
+  }
+})
+
+await test('asking the total of two items books nothing', async () => {
+  const out = await turn({
+    catalog: clothes, said: 'randum koode ethra',
+    steps: [
+      ['start_checkout', { intent: 'only_asking', items: '8:18*1, 9*1' }],
+      ['send_reply', { message: 'Randum koode ₹865 aakum sir.', cards: '' }],
+    ],
+  })
+  assert.equal(out.message, 'Randum koode ₹865 aakum sir.')
+  assert.equal(out.checkout, null)
+})
+
+await test('more pieces than the shop has are refused before payment', async () => {
+  const out = await turn({
+    catalog: clothes, said: '9 ennam venam',
+    steps: [
+      ['start_checkout', { intent: 'told_us_to_book', items: '9*4, 9*5' }],
+      ['send_reply', { message: '5 ennam mathrame ullu sir, mathiyo?', cards: '' }],
+    ],
+  })
+  assert.match(out.outputs[0].error, /Only 5 left/)
+  assert.equal(out.checkout, null)
+})
+
+await test('a stored order with a broken item is not charged', () => {
+  assert.equal(parsePendingCheckout({ ...paying(), more_items: [{ product_id: 9 }] }), null)
+  assert.equal(checkoutItems(parsePendingCheckout(paying())!).length, 1)
+})
+
 console.log('every industry')
 
 await test('grocery: weight is an option, and the 5kg price is used', async () => {
   const out = await turn({
     catalog: grocery, said: '5 kg ari venam',
-    steps: [['search_products', { query: 'rice 5 kg' }], ['start_checkout', { productId: 1, variantId: 12, quantity: 1 }], ['send_reply', { message: 'Sheri sir, address tharumo?', cards: '' }]],
+    steps: [['search_products', { query: 'rice 5 kg' }], ['start_checkout', { items: '1:12*1' }], ['send_reply', { message: 'Sheri sir, address tharumo?', cards: '' }]],
   })
   assert.equal(out.outputs[0].products[0].name, 'Matta Rice')
   assert.equal(out.outputs[1].total.replace(/\s/g, ''), '₹290')
@@ -396,8 +498,8 @@ await test('5 kg is never booked as 1 kg', async () => {
   const out = await turn({
     catalog: grocery, said: '5 kg venam',
     steps: [
-      ['start_checkout', { productId: 1, variantId: 11, quantity: 5 }],
-      ['start_checkout', { productId: 1, variantId: 12, quantity: 1 }],
+      ['start_checkout', { items: '1:11*5' }],
+      ['start_checkout', { items: '1:12*1' }],
       ['send_reply', { message: 'Sheri sir, address tharumo?', cards: '' }],
     ],
   })
@@ -409,7 +511,7 @@ await test('5 kg is never booked as 1 kg', async () => {
 await test('a product with options cannot be booked without choosing one', async () => {
   const out = await turn({
     catalog: electronics, said: 'book redmi',
-    steps: [['start_checkout', { productId: 33, quantity: 1 }], ['send_reply', { message: '6GB or 8GB?', cards: '' }]],
+    steps: [['start_checkout', { items: '33*1' }], ['send_reply', { message: '6GB or 8GB?', cards: '' }]],
   })
   assert.match(out.outputs[0].error, /Choose a variantId/)
   assert.equal(out.checkout, null)
@@ -438,18 +540,18 @@ await test('cards list whatever options the owner made', async () => {
 await test('photo products, shops without UPI, and Instagram order on the website', async () => {
   const photo = await turn({
     catalog: bakery, said: 'photo cake book',
-    steps: [['start_checkout', { productId: 42, quantity: 1 }], ['send_reply', { message: 'Linkil order cheyyam.', cards: '42' }]],
+    steps: [['start_checkout', { items: '42*1' }], ['send_reply', { message: 'Linkil order cheyyam.', cards: '42' }]],
   })
   assert.equal(photo.outputs[0].orderOnWebsite, true)
   assert.equal(photo.checkout, null)
   const noUpi = await turn({
     catalog: bakery, said: 'book', store: { ...store, payment_config: {} } as Store,
-    steps: [['start_checkout', { productId: 41, variantId: 411, quantity: 1 }], ['send_reply', { message: 'Linkil order cheyyam.', cards: '41:411' }]],
+    steps: [['start_checkout', { items: '41:411*1' }], ['send_reply', { message: 'Linkil order cheyyam.', cards: '41:411' }]],
   })
   assert.equal(noUpi.outputs[0].orderOnWebsite, true)
   const insta = await turn({
     catalog: bakery, said: 'book', channel: 'instagram',
-    steps: [['start_checkout', { productId: 41, variantId: 411, quantity: 1 }], ['send_reply', { message: 'Order from the link.', cards: '41:411' }]],
+    steps: [['start_checkout', { items: '41:411*1' }], ['send_reply', { message: 'Order from the link.', cards: '41:411' }]],
   })
   assert.match(insta.outputs[0].error, /Unknown tool/)
 })

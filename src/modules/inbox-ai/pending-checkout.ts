@@ -22,12 +22,19 @@ export type PendingCheckoutAddress = {
   postcode: string
 }
 
-export type PendingCheckout = {
-  status: PendingCheckoutStatus
+export type CheckoutItem = {
   product_id: number
   variant_id: number | null
   quantity: number
   title: string
+}
+
+export const MAX_CHECKOUT_ITEMS = 10
+
+/** The first item sits on the checkout itself; anything else they are buying is in more_items. */
+export type PendingCheckout = CheckoutItem & {
+  status: PendingCheckoutStatus
+  more_items?: CheckoutItem[]
   address: PendingCheckoutAddress | null
   created_at: string
 }
@@ -68,28 +75,45 @@ function positiveInt(value: unknown): number | null {
   return number
 }
 
+function parseCheckoutItem(raw: unknown): CheckoutItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const row = raw as Record<string, unknown>
+  const productId = positiveInt(row.product_id)
+  const quantity = positiveInt(row.quantity)
+  if (!productId || !quantity || quantity > 20) return null
+  if (typeof row.title !== 'string' || !row.title.trim()) return null
+  const variantId = row.variant_id == null ? null : positiveInt(row.variant_id)
+  if (row.variant_id != null && !variantId) return null
+  return { product_id: productId, variant_id: variantId, quantity, title: row.title.trim() }
+}
+
 export function parsePendingCheckout(raw: unknown): PendingCheckout | null {
   if (!raw || typeof raw !== 'object') return null
   const row = raw as Record<string, unknown>
   const status = CHECKOUT_STATUSES.find((item) => item === row.status)
-  const productId = positiveInt(row.product_id)
-  const quantity = positiveInt(row.quantity)
-  if (!status || !productId || !quantity || quantity > 20) return null
-  if (typeof row.title !== 'string' || !row.title.trim()) return null
+  const first = parseCheckoutItem(row)
+  if (!status || !first) return null
+  const more = row.more_items == null ? [] : row.more_items
+  if (!Array.isArray(more) || more.length >= MAX_CHECKOUT_ITEMS) return null
+  const moreItems = more.map(parseCheckoutItem).filter((item): item is CheckoutItem => item !== null)
+  // A lost item would mean a wrong amount.
+  if (moreItems.length !== more.length) return null
   if (typeof row.created_at !== 'string' || Number.isNaN(Date.parse(row.created_at))) return null
-  const variantId = row.variant_id == null ? null : positiveInt(row.variant_id)
-  if (row.variant_id != null && !variantId) return null
   const address = parseStoredAddress(row.address)
   if (row.address != null && !address) return null
   return {
     status,
-    product_id: productId,
-    variant_id: variantId,
-    quantity,
-    title: row.title.trim(),
+    ...first,
+    ...(moreItems.length > 0 ? { more_items: moreItems } : {}),
     address,
     created_at: row.created_at,
   }
+}
+
+/** Everything in the order. Totals and orders must use this, never the first item alone. */
+export function checkoutItems(checkout: PendingCheckout): CheckoutItem[] {
+  const { product_id, variant_id, quantity, title } = checkout
+  return [{ product_id, variant_id, quantity, title }, ...(checkout.more_items ?? [])]
 }
 
 /** Draft or full address while collecting delivery details. Empty strings are allowed. */

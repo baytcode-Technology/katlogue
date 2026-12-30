@@ -13,6 +13,8 @@ import { checkoutItems, parsePendingCheckout, type PendingCheckout } from '../pe
 import { searchItems, type CatalogItem } from '../agent/sales-agent-catalog.js'
 import { runSalesAgent, salesCardCaption } from '../agent/sales-agent.js'
 import { splitNewMessages } from '../services/conversation-history.service.js'
+import { isClosing, isRepeatedClosing } from '../services/skip-automated-inbound.js'
+import { rememberPaymentPhoto, withMediaNote } from '../services/reply-with-sales-agent.service.js'
 import type { ConversationHistoryLine } from '../services/parse-customer-intent.service.js'
 
 let failed = 0
@@ -575,6 +577,30 @@ await test('a message sent while the reply was being written is still answered',
 })
 await test('what staff already answered is not answered again', () => {
   assert.deepEqual(fresh([line(1, 'customer'), line(2, 'store'), line(3, 'customer'), line(4, 'store', true), line(5, 'customer')], 1), [5])
+})
+await test('"ok" after an order is not read together with the payment photo or a reaction', () => {
+  rememberPaymentPhoto(702)
+  const chat = ([
+    { id: 701, role: 'store', text: 'Pay' },
+    { id: 702, role: 'customer', text: 'Photo', media: 'image' },
+    { id: 703, role: 'store', text: 'Order DEC26-46 is in.' },
+    { id: 704, role: 'customer', text: 'Reacted 👍', media: 'reaction' },
+    { id: 705, role: 'customer', text: 'Ok' },
+  ] as ConversationHistoryLine[]).map(withMediaNote)
+  const { fresh, history } = splitNewMessages(chat, 700)
+  assert.deepEqual(fresh.map((row) => row.text), ['Ok'])
+  assert.match(history[1].text, /payment screenshot; it was checked/)
+  // A photo nobody checked is still answered.
+  const other = withMediaNote({ id: 706, role: 'customer', text: 'Photo', media: 'image' })
+  assert.deepEqual(splitNewMessages([other], 700).fresh.length, 1)
+})
+await test('a second "thanks" is left alone, but "ok" to a question is answered', () => {
+  for (const text of ['ok', 'Ok sir', 'Thanks!', 'sheri', '👍🏻', '🙏❤️', 'ok thank you']) assert.ok(isClosing(text), text)
+  for (const text of ['ok book cheyyu', 'thanks, when will it come', 'L', '2', 'ok?']) assert.ok(!isClosing(text), text)
+  const chat = (shop: string): ConversationHistoryLine[] => [{ role: 'customer', text: 'ok' }, { role: 'store', text: shop }]
+  assert.equal(isRepeatedClosing(['thanks'], chat('Thank you sir 😊')), true)
+  assert.equal(isRepeatedClosing(['ok'], chat('Blue edukkatte?')), false)
+  assert.equal(isRepeatedClosing(['ok'], [{ role: 'customer', text: 'order evide' }, { role: 'store', text: 'Nale varum.' }]), false)
 })
 await test('one chat runs in order even after a failure', async () => {
   const seen: number[] = []

@@ -38,4 +38,26 @@ export function shouldSkipAutomatedInbound(
   return false
 }
 
+const CLOSING_PATTERN =
+  /^(?:(?:ok(?:ay|ey|ie)?|k|sheri|seri|shari|thanks?|thank you|thank u|thankyou|thx|tnx|nanni|nandi|shukriya|dhanyavaad|dhanyavad|good|great|super|nice|bro|sir|chetta|ji|so much|very much)[\s!.,]*)+$/i
+const ONLY_EMOJI = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|[\u200d\ufe0f\s])+$/u
+
+/** "ok", "thanks sir", "👍": the customer is ending the chat, not asking anything. */
+export function isClosing(text: string): boolean {
+  const trimmed = text.trim()
+  return CLOSING_PATTERN.test(trimmed) || ONLY_EMOJI.test(trimmed)
+}
+
+/**
+ * A second "ok" or "thanks" in a row needs no answer, as with a person.
+ * After a question from the shop, "ok" is an answer and is never skipped.
+ */
+export function isRepeatedClosing(newMessages: string[], history: ConversationHistoryLine[]): boolean {
+  if (!newMessages.every(isClosing)) return false
+  const last = history[history.length - 1]
+  if (last?.role !== 'store' || /[?؟]/.test(last.text)) return false
+  const before = history.filter((line) => line.role === 'customer' && !line.settled).pop()
+  return before != null && isClosing(before.text)
+}
+
 export { storeAlreadyGreeted }

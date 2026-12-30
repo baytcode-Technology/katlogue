@@ -142,6 +142,7 @@ export function splitNewMessages(
   const lastStaffLine = lines.map((line) => Boolean(line.staff)).lastIndexOf(true)
   const isFresh = (line: ConversationHistoryLine, index: number) =>
     line.role === 'customer' &&
+    !line.settled &&
     index > lastStaffLine &&
     (answeredUpToId != null ? (line.id ?? 0) > answeredUpToId : index > lastShopLine)
   return {

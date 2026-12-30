@@ -12,7 +12,8 @@ import type { Store } from '../../stores/types/store.types.js'
 import { checkoutItems, parsePendingCheckout, type PendingCheckout } from '../pending-checkout.js'
 import { searchItems, type CatalogItem } from '../agent/sales-agent-catalog.js'
 import { runSalesAgent, salesCardCaption } from '../agent/sales-agent.js'
-import { splitNewMessages } from '../services/conversation-history.service.js'
+import { splitNewMessages, toHistoryLine } from '../services/conversation-history.service.js'
+import { attachRepliedMessages } from '../services/replied-message.service.js'
 import { isClosing, isRepeatedClosing } from '../services/skip-automated-inbound.js'
 import { rememberPaymentPhoto, withMediaNote } from '../services/reply-with-sales-agent.service.js'
 import type { ConversationHistoryLine } from '../services/parse-customer-intent.service.js'
@@ -106,6 +107,7 @@ function script(steps: Step[], outputs: unknown[] = [], prompts: string[] = []):
 async function turn(options: {
   catalog: CatalogItem[]
   said: string | string[]
+  repliedTo?: ConversationHistoryLine['repliedTo']
   steps: Step[]
   checkout?: PendingCheckout | null
   history?: ConversationHistoryLine[]
@@ -119,7 +121,7 @@ async function turn(options: {
   const result = await runSalesAgent({
     store: options.store ?? store,
     channel: options.channel ?? 'whatsapp',
-    newMessages: [options.said].flat(),
+    newMessages: [options.said].flat().map((text) => ({ text, repliedTo: options.repliedTo })),
     history: options.history ?? [],
     conversationId: 5,
     customerPhone: '919999999999',
@@ -394,6 +396,71 @@ await test('an address keeps the language of the chat, both ways', async () => {
   assert.equal((await run('Got 1 Preethi Mixer Grinder (750W) and 1 65W Fast Charger. Please send your name, full address, city, district, state, and PIN.', 'Thanks, Nuaim. Payment details ayachittundu.', reply(english))).message, english)
 })
 
+console.log('replying to a selected message')
+
+const raw = (over: Record<string, unknown>) => toHistoryLine({
+  id: 1, meta_message_id: 'x', direction: 'outbound', type: 'text', text_body: 'x', caption: null, raw_payload: {}, timestamp: null, ...over,
+} as unknown as Parameters<typeof toHistoryLine>[0])!
+const link = 'https://shrox.aishopy.io/product/linen-shirt-8?variant=18&src=wa_5'
+
+await test('the selected message is found for AI cards, staff cards, old messages and Instagram', async () => {
+  const card = raw({ id: 1, meta_message_id: 'ai', raw_payload: { source: 'inbox_ai', productId: 18, variantId: 84, productTitle: 'METRONAUT' } })
+  const staff = raw({ id: 2, meta_message_id: 'staff', type: 'image', caption: `Linen Shirt\n₹566\n\n${link}` })
+  const says = (id: number, payload: object) => raw({ id, meta_message_id: `c${id}`, direction: 'inbound', text_body: 'ith venam', raw_payload: payload })
+  const lines = [
+    card, staff,
+    says(3, { context: { id: 'ai' } }), says(4, { context: { id: 'staff' } }),
+    says(5, { message: { reply_to: { mid: 'old' } } }), says(6, { context: { id: 'gone' } }), says(7, {}),
+  ]
+  const asked: string[] = []
+  const out = await attachRepliedMessages(lines, lines, async (id) => {
+    asked.push(id)
+    if (id === 'gone') throw new Error('lookup down')
+    return raw({ meta_message_id: 'old', text_body: 'Two: https://a.b/product/x-1 https://a.b/product/y-2' })
+  })
+  assert.deepEqual(asked, ['old', 'gone'])
+  assert.deepEqual(out.slice(2).map((row) => row.repliedTo?.shown?.productId ?? null), [18, 8, null, null, null])
+  assert.equal(out[3].repliedTo?.shown?.variantId, 18)
+  assert.match(out[4].repliedTo!.text, /^Two/)
+  assert.equal(out[5].repliedTo, undefined)
+})
+
+await test('"this one" books the selected card, not the newest one', async () => {
+  const out = await turn({
+    catalog: clothes, said: 'ith venam', history: [shown(84), shown(86)],
+    repliedTo: { role: 'store', text: 'METRONAUT', shown: { productId: 18, variantId: 84, title: 'METRONAUT' } },
+    steps: [
+      ['start_checkout', { intent: 'told_us_to_book', items: '18:86*1' }],
+      ['start_checkout', { intent: 'told_us_to_book', items: '18:84*1' }],
+      ['send_reply', { message: 'Sheri sir, address ayakkamo?', cards: '' }],
+    ],
+  })
+  assert.match(out.prompts[1], /"customer":"ith venam","repliedTo":\{"shop":"METRONAUT","card":"18:84"\}/)
+  assert.match(out.prompts[1], /"selectedCard":"18:84","selectedOption":"Yellow \/ S"/)
+  assert.match(out.outputs[0].error, /replied to the card of METRONAUT Yellow \/ S/)
+  assert.equal(out.checkout?.variant_id, 84)
+})
+
+await test('"this" after several products, with none selected, is questioned once', async () => {
+  const tee: ConversationHistoryLine = { role: 'store', text: 'Tee', shown: { productId: 9, variantId: null, title: 'Tee' } }
+  const book: Step = ['start_checkout', { intent: 'told_us_to_book', items: '9*1' }]
+  const ask: Step = ['send_reply', { message: 'Shirt aano tee aano sir?', cards: '' }]
+  const out = await turn({ catalog: clothes, said: 'ith venam', history: [{ role: 'customer', text: 'hi' }, shown(84), tee], steps: [book, ask] })
+  assert.match(out.outputs[0].error, /showed 2 different products/)
+  assert.equal(out.checkout, null)
+  const one = await turn({ catalog: clothes, said: 'ith venam', history: [shown(84), { role: 'customer', text: 'tee undo' }, tee], steps: [book, ask] })
+  assert.equal(one.checkout?.product_id, 9)
+})
+
+await test('a selected product that is gone does not break the reply', async () => {
+  const out = await turn({
+    catalog: clothes, said: 'ith undo', repliedTo: { role: 'store', text: 'Old', shown: { productId: 999, variantId: 1, title: 'Old Shirt' } },
+    steps: [['send_reply', { message: 'Athu ippol illa sir.', cards: '' }]],
+  })
+  assert.match(out.prompts[1], /No longer sold/)
+  assert.equal(out.message, 'Athu ippol illa sir.')
+})
+
 console.log('several products in one order')
 
 const twoItems: Step = ['start_checkout', { intent: 'told_us_to_book', items: '8:18*1, 9*2' }]
@@ -449,7 +516,7 @@ await test('adding an item during payment asks for the new total, removing one w
 })
 
 await test('nothing is called booked before the payment is checked', async () => {
-  for (const message of ['Booked: 1 tee.', "Sure. I've booked both.", 'Dono book kiye hain.']) {
+  for (const message of ['Booked: 1 tee.', 'Randu ennam book cheythittundu.', "Sure. I've booked both.", 'Dono book kiye hain.']) {
     const out = await turn({ catalog: clothes, said: 'ok', steps: [['send_reply', { message, cards: '' }]] })
     assert.match(out.outputs[0].problems[0], /No order is placed/)
   }

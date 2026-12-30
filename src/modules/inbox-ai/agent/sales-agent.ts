@@ -77,7 +77,7 @@ export type SalesAgentInput = {
   store: Store
   channel: InboxAiChannel
   /** Newest customer messages that have no answer yet, oldest first. */
-  newMessages: string[]
+  newMessages: Pick<ConversationHistoryLine, 'text' | 'repliedTo'>[]
   history: ConversationHistoryLine[]
   conversationId: number | null
   customerPhone: string | null
@@ -273,7 +273,11 @@ function stockLeft(product: CatalogItem['product'], variant: ProductVariant | nu
 }
 
 function describeLine(line: ConversationHistoryLine): Record<string, unknown> {
-  if (line.role === 'customer') return { customer: line.text }
+  if (line.role === 'customer') {
+    if (!line.repliedTo) return { customer: line.text }
+    const { role, text, shown } = line.repliedTo
+    return { customer: line.text, repliedTo: describeLine({ role, text, shown }) }
+  }
   if (!line.shown) return { shop: line.text }
   return {
     shop: line.text,
@@ -297,7 +301,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       : paymentFacts(store),
   ].join('\n')
   const history = input.history.slice(-HISTORY_LINES)
-  const customerText = input.newMessages.join('\n')
+  const customerText = input.newMessages.map((line) => line.text).join('\n')
   const customerSaid = [
     ...history.filter((line) => line.role === 'customer').map((line) => line.text),
     customerText,
@@ -317,6 +321,14 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   let wordingChecked = false
   let helplineRefused = false
   let changeQuestioned = false
+  let selectionQuestioned = false
+  let whichQuestioned = false
+  const lastSaid = history.map((line) => line.role).lastIndexOf('customer')
+  const justShown = new Set(history.slice(lastSaid + 1).flatMap((line) => (line.shown ? [line.shown.productId] : [])))
+  const selectedNothing = !input.newMessages.some((line) => line.repliedTo)
+  const selectedCards = input.newMessages
+    .map((line) => line.repliedTo?.shown)
+    .filter((shown): shown is NonNullable<typeof shown> => shown != null)
   let addressGiven = false
   const lastShopText = history.filter((line) => line.role === 'store' && !line.shown).pop()?.text ?? ''
   let measureQuestioned = false
@@ -350,6 +362,17 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       deliveryBusinessDays: product.delivery_business_days ?? undefined,
       restockNote: product.restock_note?.trim() || undefined,
       needsCustomerPhotos: (product.customer_photo_count ?? 0) > 0 || undefined,
+    }
+  }
+
+  function describeSelected(shown: { productId: number; variantId: number | null; title: string }) {
+    const item = byId.get(shown.productId)
+    if (!item) return { selected: shown.title, note: 'No longer sold in this shop.' }
+    const variant = item.variants.find((row) => Number(row.id) === shown.variantId)
+    return {
+      selectedCard: variant ? `${shown.productId}:${shown.variantId}` : `${shown.productId}`,
+      selectedOption: variant?.name,
+      ...describe(item),
     }
   }
 
@@ -586,6 +609,23 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
           }
         }
       }
+      if (selectedNothing && added.length === 1 && justShown.size > 1 && justShown.has(added[0].product_id) && !whichQuestioned) {
+        whichQuestioned = true
+        return {
+          error: `Not started. You just showed ${justShown.size} different products and they selected none. If their words do not tell which one they mean, ask, naming the choices. If they do, call start_checkout again with the same list.`,
+        }
+      }
+      const card = selectedCards.length === 1 ? selectedCards[0] : null
+      const cardChosen = items.some(
+        (item) => item.product_id === card?.productId && (card.variantId == null || item.variant_id === card.variantId)
+      )
+      if (card && byId.has(card.productId) && added.length > 0 && !cardChosen && !selectionQuestioned) {
+        selectionQuestioned = true
+        const option = byId.get(card.productId)?.variants.find((row) => Number(row.id) === card.variantId)?.name ?? ''
+        return {
+          error: `Not started. They replied to the card of ${card.title} ${option} (${itemKey(card.productId, card.variantId)}), but it is not in your list. Use that one, unless their words ask for another item or option; then call start_checkout again with the same list.`,
+        }
+      }
       const paying = checkout?.status === 'awaiting_proof'
       if (!changeQuestioned && (removed.length > 0 || (paying && added.length > 0))) {
         changeQuestioned = true
@@ -707,13 +747,18 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
 
   async function attempt(complete: NonNullable<LlmProvider['completeWithTools']>): Promise<void> {
     const state = checkout ? describeCheckout(checkout) : null
+    const selected = selectedCards.map(describeSelected)
+    facts.push(...selected.map((item) => JSON.stringify(item)))
     if (state) facts.push(JSON.stringify(state))
     const user = [
       history.length > 0
         ? `CHAT SO FAR, oldest first\n${history.map((line) => JSON.stringify(describeLine(line))).join('\n')}`
         : 'This is the start of the chat.',
       chatCheckout ? `OPEN CHECKOUT\n${state ? JSON.stringify(state) : 'none'}` : '',
-      `NEWEST CUSTOMER MESSAGES, answer these\n${input.newMessages.map((text) => JSON.stringify({ customer: text })).join('\n')}`,
+      `NEWEST CUSTOMER MESSAGES, answer these\n${input.newMessages.map((line) => JSON.stringify(describeLine({ ...line, role: 'customer' }))).join('\n')}`,
+      selected.length > 0
+        ? `PRODUCTS THEY SELECTED TO REPLY TO, current facts\n${selected.map((item) => JSON.stringify(item)).join('\n')}`
+        : '',
     ]
       .filter(Boolean)
       .join('\n\n')

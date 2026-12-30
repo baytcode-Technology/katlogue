@@ -93,6 +93,15 @@ export type ConversationHistoryLine = {
   text: string
   /** When the message was sent. Used to ignore chat from a previous visit. */
   at?: string | null
+  /** WhatsApp or Instagram id of this message, and of the one the customer selected to reply to. */
+  metaId?: string
+  replyToId?: string
+  /** The message the customer selected to reply to. */
+  repliedTo?: {
+    role: 'customer' | 'store'
+    text: string
+    shown?: { productId: number; variantId: number | null; title: string } | null
+  }
   /** Type of an inbound photo, voice note, file, and so on. */
   media?: string
   /** Needs no reply of its own: a reaction, or a payment photo that was already checked. */

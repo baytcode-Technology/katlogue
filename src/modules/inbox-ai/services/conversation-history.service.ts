@@ -1,5 +1,7 @@
 import * as instagramChatRepository from '../../instagram/repositories/instagram-chat.repository.js'
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
+import type { InstagramMessage } from '../../instagram/types/instagram-chat.types.js'
+import type { WhatsAppMessage } from '../../whatsapp/types/whatsapp-chat.types.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 
 /** Enough of this visit to still see the last product card after a few size replies. */
@@ -36,26 +38,38 @@ export async function fetchRecentConversationHistory(input: {
   return messages
     .slice()
     .reverse()
-    .map((m): ConversationHistoryLine | null => {
-      const caption = 'caption' in m ? m.caption : null
-      const textBody = 'text_body' in m ? m.text_body : null
-      const text = (caption ?? textBody) ?? ''
-      const trimmed = String(text).trim()
-      if (!trimmed) return null
-      const role: ConversationHistoryLine['role'] =
-        m.direction === 'inbound' ? 'customer' : 'store'
-      const id = Number(m.id)
-      const at: string | null = m.timestamp ?? m.created_at ?? null
-      const shown =
-        role === 'store' && 'raw_payload' in m ? shownFromPayload(m.raw_payload) : null
-      const line: ConversationHistoryLine = { id, role, text: trimmed, at }
-      if (role === 'customer' && 'type' in m && m.type !== 'text') line.media = String(m.type)
-      if (role === 'store' && !('raw_payload' in m && isAutoReplyPayload(m.raw_payload))) {
-        line.staff = true
-      }
-      return shown ? { ...line, shown } : line
-    })
+    .map(toHistoryLine)
     .filter((line): line is ConversationHistoryLine => line !== null)
+}
+
+export function toHistoryLine(m: WhatsAppMessage | InstagramMessage): ConversationHistoryLine | null {
+  const caption = 'caption' in m ? m.caption : null
+  const textBody = 'text_body' in m ? m.text_body : null
+  const text = (caption ?? textBody) ?? ''
+  const trimmed = String(text).trim()
+  if (!trimmed) return null
+  const role: ConversationHistoryLine['role'] =
+    m.direction === 'inbound' ? 'customer' : 'store'
+  const id = Number(m.id)
+  const at: string | null = m.timestamp ?? m.created_at ?? null
+  const shown =
+    role === 'store' && 'raw_payload' in m ? shownFromPayload(m.raw_payload) : null
+  const line: ConversationHistoryLine = { id, role, text: trimmed, at }
+  if (m.meta_message_id) line.metaId = m.meta_message_id
+  const replyToId = role === 'customer' ? selectedMessageId(m.raw_payload) : null
+  if (replyToId) line.replyToId = replyToId
+  if (role === 'customer' && 'type' in m && m.type !== 'text') line.media = String(m.type)
+  if (role === 'store' && !('raw_payload' in m && isAutoReplyPayload(m.raw_payload))) {
+    line.staff = true
+  }
+  return shown ? { ...line, shown } : line
+}
+
+/** Set by WhatsApp (context.id) and Instagram (message.reply_to.mid) when a customer replies to a message. */
+function selectedMessageId(raw: unknown): string | null {
+  const payload = (raw ?? {}) as { context?: { id?: unknown }; message?: { reply_to?: { mid?: unknown } } }
+  const id = payload.context?.id ?? payload.message?.reply_to?.mid
+  return typeof id === 'string' && id.trim() ? id.trim() : null
 }
 
 function isAutoReplyPayload(raw: unknown): boolean {

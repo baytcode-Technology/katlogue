@@ -5,7 +5,7 @@ const MONEY =
   /(?:[₹$€£]|\b(?:rs|inr|aed|sar|qar|omr|kwd|bhd|usd|eur|gbp)\b\.?)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:[₹$€£]|\/-|\b(?:rs|rupees|roopa|inr|aed|sar|qar|omr|kwd|bhd|usd|eur|gbp)\b)/gi
 const ORDER_NUMBER = /\b[A-Z]{3}\d{2}-\d+\b/g
 /** Orders exist only after the payment screenshot is checked. */
-const BOOKED_CLAIM = /\b(?:order\s+)?(?:book|confirm|place)\s+(?:cheythu|aayi|ayi|aakki)\b(?!\s*(?:illa|tharam))|\b(?:is|has been|have) (?:now )?booked\b|(?:^|[.!?]\s*)booked\b|['’]ve booked\b|\bbook (?:kar )?(?:kiya|kiye|diya|diye|ho gay[ae])\b/i
+const BOOKED_CLAIM = /\b(?:order\s+)?(?:book|confirm|place)\s+(?:cheythu|cheythit+und\w*|aayi|ayi|aakki)\b(?!\s*(?:illa|tharam))|\b(?:is|has been|have) (?:now )?booked\b|(?:^|[.!?]\s*)booked\b|['’]ve booked\b|\bbook (?:kar )?(?:kiya|kiye|diya|diye|ho gay[ae])\b/i
 const LINK = /https?:\/\/[^\s)]+/gi
 const INDIC_OR_ARABIC = /[\u0600-\u06FF\u0900-\u0DFF]/
 

@@ -26,7 +26,7 @@ import {
   notifyInstagramChat,
   notifyWhatsAppChat,
 } from '../../notifications/services/send-store-notification.service.js'
-import { mediaNote, replyWithSalesAgent } from './reply-with-sales-agent.service.js'
+import { mediaNote, rememberPaymentPhoto, replyWithSalesAgent } from './reply-with-sales-agent.service.js'
 import { composeInboxAiReply } from './compose-inbox-ai-reply.service.js'
 import { routeCustomerTurn } from '../lib/route-turn.js'
 import {
@@ -802,7 +802,10 @@ export function handleInboundWhatsAppMedia(input: HandleInboundInboxAiInput): vo
 
   const key = `${input.channel}:${input.storeId}:${input.conversationId}`
   void runInChatOrder(key, async () => {
-    if (await checkProof()) return
+    if (await checkProof()) {
+      rememberPaymentPhoto(input.messageId)
+      return
+    }
     const note = mediaNote(type)
     if (note) handleInboundInboxAi({ ...input, textBody: note })
   }).catch((err) => {

@@ -12,6 +12,7 @@ import {
   emptyAddressDraft,
   isAddressAlreadySaid,
   isBuyPhrase,
+  isOldPayment,
   isQuantityReply,
   lastCheckoutProduct,
   nextAddressDraft,
@@ -166,6 +167,28 @@ test('a matching payment screenshot can create one order', () => {
     }),
     'create'
   )
+})
+
+test('a payment made before this order does not create an order', () => {
+  const now = Date.parse('2026-12-30T07:20:00Z')
+  const old = (day: number, month: number, year: number | null, at = now, zone = 'Asia/Kolkata') =>
+    isOldPayment({ day, month, year }, new Date(at).toISOString(), at, zone)
+  assert.equal(old(20, 11, 2026), true)
+  assert.equal(old(29, 12, 2026), true)
+  assert.equal(old(30, 12, 2026), false)
+  assert.equal(old(20, 11, null), true)
+  assert.equal(old(30, 12, null), false)
+  // Just after midnight in India, yesterday is still fine, also across a new year.
+  const midnight = Date.parse('2026-12-31T19:00:00Z')
+  assert.equal(old(31, 12, null, midnight), false)
+  assert.equal(old(31, 12, 2026, midnight), false)
+  assert.equal(old(1, 1, 2027, midnight), false)
+  assert.equal(old(30, 12, 2026, midnight), true)
+  assert.equal(old(30, 12, 2026, now, 'not a zone'), false)
+  assert.equal(isOldPayment(null, new Date(now).toISOString(), now, 'Asia/Kolkata'), false)
+  const paid = { checkout: waitingCheckout(), nowMs: Date.now(), isPaymentSuccess: true, amount: 999, catalogTotal: 999 }
+  assert.equal(readImageDecision({ ...paid, paidOn: { day: 1, month: 1, year: 2020 } }), 'old_payment')
+  assert.equal(readImageDecision({ ...paid, paidOn: null }), 'create')
 })
 
 test('a second photo cannot claim the same checkout', () => {

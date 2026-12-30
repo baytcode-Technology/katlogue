@@ -385,17 +385,52 @@ export function paymentAmountMatches(catalogTotal: number, shownAmount: number):
   return Math.round(catalogTotal) === Math.round(shownAmount)
 }
 
+export type PaidOn = { day: number; month: number; year: number | null }
+
+/** Longest time between starting an order and paying for it. */
+const PAY_WINDOW_MS = SESSION_MAX_AGE_MS
+
+/** True when the date on the screenshot is before this order could have been paid. Unreadable dates pass. */
+export function isOldPayment(paidOn: PaidOn | null, checkoutAt: string, nowMs: number, timeZone: string): boolean {
+  if (!paidOn) return false
+  const earliest = localDate(Date.parse(checkoutAt) - PAY_WINDOW_MS, timeZone)
+  const today = localDate(nowMs, timeZone)
+  const paid = (year: number) => year * 10000 + paidOn.month * 100 + paidOn.day
+  if (paidOn.year) return paid(paidOn.year) < earliest
+  const thisYear = Math.floor(today / 10000)
+  // Without a year, "31 Dec" seen on 1 January is yesterday.
+  const date = paid(thisYear) > today ? paid(thisYear - 1) : paid(thisYear)
+  return date < earliest
+}
+
+/** The shop's calendar day as 20261230. */
+function localDate(ms: number, timeZone: string): number {
+  const format = (zone: string) => new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(ms))
+  let text: string
+  try {
+    text = format(timeZone)
+  } catch {
+    text = format('Asia/Kolkata')
+  }
+  return Number(text.replace(/\D/g, ''))
+}
+
 export function readImageDecision(input: {
   checkout: PendingCheckout | null
   nowMs: number
   isPaymentSuccess: boolean
   amount: number | null
   catalogTotal: number
-}): 'ignore' | 'ask_again' | 'create' {
+  paidOn?: PaidOn | null
+  timeZone?: string | null
+}): 'ignore' | 'ask_again' | 'old_payment' | 'create' {
   if (!input.checkout || input.checkout.status !== 'awaiting_proof') return 'ignore'
   if (isCheckoutExpired(input.checkout, input.nowMs)) return 'ignore'
   if (!input.isPaymentSuccess || input.amount === null) return 'ask_again'
   if (!paymentAmountMatches(input.catalogTotal, input.amount)) return 'ask_again'
+  if (isOldPayment(input.paidOn ?? null, input.checkout.created_at, input.nowMs, input.timeZone || 'Asia/Kolkata')) {
+    return 'old_payment'
+  }
   return 'create'
 }
 

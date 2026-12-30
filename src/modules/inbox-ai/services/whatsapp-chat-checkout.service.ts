@@ -13,6 +13,7 @@ import { findVariantsByProductIds } from '../../products/repositories/product-va
 import type { Product } from '../../products/types/product.types.js'
 import type { ProductVariant } from '../../products/types/product-variant.types.js'
 import { isSimpleProductSellable, isVariantSellable } from '../../products/utils/product-inventory.js'
+import { findOrderById } from '../../orders/repositories/order.repository.js'
 import { createOrder } from '../../orders/services/create-order.service.js'
 import { parseStoredPaymentConfig, toPublicPaymentMethods } from '../../payments/lib/payment-config.js'
 import { assertPaymentProofUrlForStore } from '../../payments/lib/payment-proof-url.js'
@@ -43,8 +44,10 @@ import {
   readImageDecision,
   variantForSize,
   type CheckoutItem,
+  type PaidOn,
   type PendingCheckout,
 } from '../pending-checkout.js'
+import { orderWhatsAppConfirmSentAt } from '../lib/order-confirm-persist.js'
 import { extractAskedSize } from '../agent/inbox-agent-tools.js'
 import {
   claimWhatsAppPendingCheckout,
@@ -133,6 +136,13 @@ function addressMissingMessage(missing: string[]): string {
 function proofMessage(amount: string): string {
   return `Send the payment success screenshot that shows ${amount}.`
 }
+
+function oldPaymentMessage(paidOn: PaidOn, amount: string): string {
+  const date = [paidOn.day, MONTHS[paidOn.month - 1], paidOn.year].filter(Boolean).join(' ')
+  return `This screenshot shows a payment from ${date}. Please send the screenshot of the new ${amount} payment for this order. If this is the right one, tell us here and the shop team will check it.`
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 async function reply(input: {
   storeId: number
@@ -771,13 +781,15 @@ export async function handleWhatsAppCheckoutImage(input: {
       isPaymentSuccess: shot?.isPaymentSuccess ?? false,
       amount: shot?.amount ?? null,
       catalogTotal: offer.total,
+      paidOn: shot?.paidOn ?? null,
+      timeZone: store.timezone,
     })
     if (decision !== 'create') {
       await reply({
         storeId: store.id,
         conversationId: conversation.id,
         to: conversation.customer_wa_number,
-        message: proofMessage(amountLabel),
+        message: decision === 'old_payment' && shot?.paidOn ? oldPaymentMessage(shot.paidOn, amountLabel) : proofMessage(amountLabel),
       })
       return true
     }
@@ -793,6 +805,7 @@ export async function handleWhatsAppCheckoutImage(input: {
     claimed = true
 
     let orderNumber = ''
+    let confirmSent = false
     try {
       const proofUrl = await uploadPaymentProof(store.id, {
         buffer: downloaded.buffer,
@@ -816,6 +829,8 @@ export async function handleWhatsAppCheckoutImage(input: {
       })
       orderNumber = order.order.order_number
       placed = true
+      const saved = await findOrderById(order.order.id).catch(() => null)
+      confirmSent = saved ? orderWhatsAppConfirmSentAt(saved) !== null : false
     } catch (err) {
       console.error('[inbox-ai] whatsapp checkout order failed', err)
       const code = err instanceof AppError ? err.code : undefined
@@ -845,7 +860,10 @@ export async function handleWhatsAppCheckoutImage(input: {
       storeId: store.id,
       conversationId: conversation.id,
       to: conversation.customer_wa_number,
-      message: `Order ${orderNumber} is placed. The shop will confirm the payment.`,
+      // The shop's own confirmation, with the number and items, usually went out just now.
+      message: confirmSent
+        ? 'The shop will check your payment and update you here.'
+        : `Order ${orderNumber} is placed. The shop will confirm the payment.`,
     })
   } catch (err) {
     console.error('[inbox-ai] whatsapp checkout image failed', err)

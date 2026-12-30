@@ -24,7 +24,7 @@ import {
   sendAutoReplyWhatsAppImage,
   sendAutoReplyWhatsAppText,
 } from './send-auto-reply-whatsapp.service.js'
-import { shouldSkipAutomatedInbound } from './skip-automated-inbound.js'
+import { isRepeatedClosing, shouldSkipAutomatedInbound } from './skip-automated-inbound.js'
 import { sendPaymentRequest } from './whatsapp-chat-checkout.service.js'
 
 const HISTORY_FETCH_LIMIT = 40
@@ -45,8 +45,22 @@ export function mediaNote(type: string): string | null {
   return MEDIA_NOTE[type] ?? null
 }
 
+/** Payment photos the checkout already answered. */
+const checkedPaymentPhotos = new Set<number>()
+
+export function rememberPaymentPhoto(messageId: number): void {
+  checkedPaymentPhotos.add(messageId)
+  if (checkedPaymentPhotos.size > MAX_TRACKED_CHATS) {
+    checkedPaymentPhotos.delete(checkedPaymentPhotos.values().next().value as number)
+  }
+}
+
 /** "Photo" is our own placeholder; the model must know nobody typed it. */
-function withMediaNote(line: ConversationHistoryLine): ConversationHistoryLine {
+export function withMediaNote(line: ConversationHistoryLine): ConversationHistoryLine {
+  if (line.id != null && checkedPaymentPhotos.has(line.id)) {
+    return { ...line, settled: true, text: '[sent a payment screenshot; it was checked, see the next shop message]' }
+  }
+  if (line.media === 'reaction' || line.media === 'sticker') return { ...line, settled: true }
   const note = line.media ? mediaNote(line.media) : null
   if (!note) return line
   const typed = /^(photo|video|voice message|audio|document|location|unsupported message)$/i.test(line.text)
@@ -95,6 +109,7 @@ export async function replyWithSalesAgent(input: {
   rememberAnswered(key, Math.max(input.messageId, ...fresh.map((line) => line.id ?? 0)))
 
   if (newMessages.every((text) => shouldSkipAutomatedInbound(text, history))) return 'skipped'
+  if (isRepeatedClosing(newMessages, history)) return 'skipped'
 
   const whatsapp = channel === 'whatsapp' && 'customer_wa_number' in conversation ? conversation : null
 

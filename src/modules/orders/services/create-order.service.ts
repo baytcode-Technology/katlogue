@@ -15,19 +15,15 @@ import {
 import { assertPaymentProofUrlForStore } from '../../payments/lib/payment-proof-url.js'
 import { assertCustomerPhotoUrlForStore } from '../../uploads/lib/customer-photo-url.js'
 import { createRazorpayOrder } from '../../payments/services/razorpay.service.js'
-import {
-  adjustProductStock,
-  findProductsByIds,
-} from '../../products/repositories/product.repository.js'
+import { findProductsByIds } from '../../products/repositories/product.repository.js'
 import * as variantRepository from '../../products/repositories/product-variant.repository.js'
 import type { Product } from '../../products/types/product.types.js'
 import type { ProductVariant } from '../../products/types/product-variant.types.js'
+import { takeStock } from '../../products/services/stock.service.js'
 import { variantSellingPrice } from '../../products/lib/variant-price.js'
 import {
   effectiveProductStockQty,
   effectiveVariantStockQty,
-  shouldDecrementProductStock,
-  shouldDecrementVariantStock,
   shouldValidateProductStock,
   shouldValidateVariantStock,
 } from '../../products/utils/product-inventory.js'
@@ -267,19 +263,6 @@ function normalizeShippingAddress(
   return address
 }
 
-async function decrementInventory(lines: LineItem[]): Promise<void> {
-  for (const line of lines) {
-    const delta = -line.input.quantity
-    if (line.variant) {
-      if (!shouldDecrementVariantStock(line.product, line.variant)) continue
-      await variantRepository.adjustVariantStock(line.variant.id, delta)
-    } else {
-      if (!shouldDecrementProductStock(line.product)) continue
-      await adjustProductStock(line.product.id, delta)
-    }
-  }
-}
-
 export async function createOrder(
   storeId: number,
   storeCurrency: string,
@@ -472,7 +455,6 @@ export async function createOrder(
   }
 
   const checkoutToken = randomBytes(24).toString('hex')
-  const orderNumber = await orderRepository.allocateOrderNumber(storeId)
   const shopPolicies = parseShopPolicies(store.shop_policies)
   let resolvedTableId: number | null = null
   if (fulfillmentType) {
@@ -530,11 +512,10 @@ export async function createOrder(
     if (!linked) conversationId = null
   }
 
-  const order = await orderRepository.insertOrder({
+  const order = await orderRepository.insertOrderWithNextNumber({
     store_id: storeId,
     customer_id: customerId,
     conversation_id: conversationId,
-    order_number: orderNumber,
     order_status: orderStatus,
     payment_status: orderPaymentStatus,
     fulfillment_status: 'unfulfilled',
@@ -557,7 +538,15 @@ export async function createOrder(
       : {}),
   })
 
+  const orderNumber = order.order_number
+  let returnStock: (() => Promise<void>) | null = null
+
   try {
+    returnStock = await takeStock(
+      lines.map((line) => ({ product: line.product, variant: line.variant, quantity: line.input.quantity })),
+      { allowNegative: offline }
+    )
+
     const orderItems = await orderRepository.insertOrderItems(
       lines.map((line) => ({
         order_id: order.id,
@@ -578,8 +567,6 @@ export async function createOrder(
       status: paymentRowStatus,
       payment_proof_url: isUpi ? input.payment_proof_url ?? null : null,
     })
-
-    await decrementInventory(lines)
 
     const result: CreateOrderResult = {
       order,
@@ -680,6 +667,7 @@ export async function createOrder(
 
     return result
   } catch (err) {
+    await returnStock?.()
     await orderRepository.deleteOrder(order.id)
     throw err
   }

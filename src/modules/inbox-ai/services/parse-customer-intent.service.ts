@@ -104,6 +104,9 @@ export type ConversationHistoryLine = {
   }
   /** Type of an inbound photo, voice note, file, and so on. */
   media?: string
+  mediaId?: string
+  /** `text` is what a speech model heard in a voice note, not what the customer typed. */
+  voice?: boolean
   /** Needs no reply of its own: a reaction, or a payment photo that was already checked. */
   settled?: boolean
   /** Written by a person in the shop, not by automatic replies. */

@@ -27,6 +27,7 @@ import {
   sendAutoReplyWhatsAppText,
 } from './send-auto-reply-whatsapp.service.js'
 import { isRepeatedClosing, shouldSkipAutomatedInbound } from './skip-automated-inbound.js'
+import { hearVoiceNotes } from './voice-notes.service.js'
 import { sendPaymentRequest } from './whatsapp-chat-checkout.service.js'
 
 const HISTORY_FETCH_LIMIT = 40
@@ -63,6 +64,7 @@ export function withMediaNote(line: ConversationHistoryLine): ConversationHistor
     return { ...line, settled: true, text: '[sent a payment screenshot; it was checked, see the next shop message]' }
   }
   if (line.media === 'reaction' || line.media === 'sticker') return { ...line, settled: true }
+  if (line.voice) return line
   const note = line.media ? mediaNote(line.media) : null
   if (!note) return line
   const typed = /^(photo|video|voice message|audio|document|location|unsupported message)$/i.test(line.text)
@@ -128,9 +130,11 @@ async function writeAndSend(
     const found = await findChatLine({ channel, ...scope }, metaId)
     return found && withMediaNote(found)
   })
-  const { fresh, history } = splitNewMessages(lines, answeredUpTo.get(key) ?? null)
+  const { fresh: unanswered, history } = splitNewMessages(lines, answeredUpTo.get(key) ?? null)
   // An earlier run in this chat already covered this message.
-  if (fresh.length === 0 && (answeredUpTo.get(key) ?? 0) >= input.messageId) return 'skipped'
+  if (unanswered.length === 0 && (answeredUpTo.get(key) ?? 0) >= input.messageId) return 'skipped'
+  const fresh =
+    channel === 'whatsapp' ? await hearVoiceNotes({ store, fresh: unanswered, history }) : unanswered
   const newMessages: SalesAgentInput['newMessages'] = fresh.length > 0 ? fresh.slice(-MAX_NEW_MESSAGES) : [{ text: input.text }]
   rememberAnswered(key, Math.max(input.messageId, ...fresh.map((line) => line.id ?? 0)))
 

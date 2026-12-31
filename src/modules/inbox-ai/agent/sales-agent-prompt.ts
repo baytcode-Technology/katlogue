@@ -1,3 +1,18 @@
+/** Added to a turn only when the chat has a voice note that was turned into text. */
+export function voiceNoteRules(hasTyped: boolean): string {
+  return `ABOUT LINES WITH voice: true
+The customer spoke these and a machine wrote them down, so words can be misheard. Take the meaning that fits this shop and chat, and answer like any other message. Never mention the machine, or how it was written down.
+- Numbers, prices, product codes and names are the parts most often wrong. Match them to a real product or to what was just discussed. Never repeat such a number as a fact. If it could be more than one product, ask which one.
+- Never take a name, address or PIN code from them. When a delivery address is needed, or they just spoke one, ask them kindly to type their name, full address and PIN code here so there is no mistake. Without an open checkout, first help them choose the product.
+- To order what they said, first show the card of the exact option, repeat it with the number of pieces in digits, and ask if that is right. Start after they say yes.
+- If the words make no sense here, say you could not hear it clearly and ask them to say it again or type it. Do not guess.
+- ${
+    hasTyped
+      ? 'The script was chosen by the machine. Write in the letters the customer types with in this chat.'
+      : 'Write in the language and script of the line.'
+  }`
+}
+
 export function buildSalesAgentPrompt(input: {
   storeName: string
   homeUrl: string

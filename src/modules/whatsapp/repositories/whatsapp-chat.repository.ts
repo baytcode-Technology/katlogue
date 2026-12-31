@@ -608,6 +608,27 @@ export async function findMessageById(input: {
   return (data as WhatsAppMessage) ?? null
 }
 
+/** Keeps what was said in a voice note with the message, as raw_payload.voice_text. */
+export async function saveVoiceText(input: {
+  storeId: number
+  messageId: number
+  text: string
+}): Promise<void> {
+  const message = await findMessageById(input)
+  if (!message) return
+  const { error } = await supabaseAdmin
+    .from('whatsapp_messages')
+    .update({
+      raw_payload: { ...((message.raw_payload ?? {}) as Record<string, unknown>), voice_text: input.text },
+    })
+    .eq('store_id', input.storeId)
+    .eq('id', input.messageId)
+
+  if (error) {
+    throw new AppError(400, error.message, 'WHATSAPP_VOICE_TEXT_SAVE_FAILED')
+  }
+}
+
 /**
  * Delete WhatsApp conversations that do not belong to the currently connected
  * phone number id (messages cascade). Keeps current-account threads.

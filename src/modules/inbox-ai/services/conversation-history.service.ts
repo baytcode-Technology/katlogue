@@ -58,7 +58,15 @@ export function toHistoryLine(m: WhatsAppMessage | InstagramMessage): Conversati
   if (m.meta_message_id) line.metaId = m.meta_message_id
   const replyToId = role === 'customer' ? selectedMessageId(m.raw_payload) : null
   if (replyToId) line.replyToId = replyToId
-  if (role === 'customer' && 'type' in m && m.type !== 'text') line.media = String(m.type)
+  if (role === 'customer' && 'type' in m && m.type !== 'text') {
+    line.media = String(m.type)
+    if ('media_id' in m && m.media_id) line.mediaId = m.media_id
+    const heard = (m.raw_payload as { voice_text?: unknown } | null)?.voice_text
+    if (m.type === 'audio' && typeof heard === 'string' && heard.trim()) {
+      line.text = heard.trim()
+      line.voice = true
+    }
+  }
   if (role === 'store' && !('raw_payload' in m && isAutoReplyPayload(m.raw_payload))) {
     line.staff = true
   }

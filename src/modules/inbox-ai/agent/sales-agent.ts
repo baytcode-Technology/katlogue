@@ -41,7 +41,7 @@ import type {
 import { orderIntent, paymentFacts } from './inbox-agent-tools.js'
 import { searchItems, searchWords, type CatalogItem } from './sales-agent-catalog.js'
 import { factProblems, hasEnglishSentence, plainMessage, wordingProblems } from './sales-agent-check.js'
-import { buildSalesAgentPrompt } from './sales-agent-prompt.js'
+import { buildSalesAgentPrompt, voiceNoteRules } from './sales-agent-prompt.js'
 
 const MAX_ROUNDS = 8
 /** Look things up for this many rounds, then answer with what is known. */
@@ -77,7 +77,7 @@ export type SalesAgentInput = {
   store: Store
   channel: InboxAiChannel
   /** Newest customer messages that have no answer yet, oldest first. */
-  newMessages: Pick<ConversationHistoryLine, 'text' | 'repliedTo'>[]
+  newMessages: Pick<ConversationHistoryLine, 'text' | 'repliedTo' | 'voice'>[]
   history: ConversationHistoryLine[]
   conversationId: number | null
   customerPhone: string | null
@@ -274,15 +274,25 @@ function stockLeft(product: CatalogItem['product'], variant: ProductVariant | nu
 
 function describeLine(line: ConversationHistoryLine): Record<string, unknown> {
   if (line.role === 'customer') {
-    if (!line.repliedTo) return { customer: line.text }
+    const said = { customer: line.text, ...(line.voice ? { voice: true } : {}) }
+    if (!line.repliedTo) return said
     const { role, text, shown } = line.repliedTo
-    return { customer: line.text, repliedTo: describeLine({ role, text, shown }) }
+    return { ...said, repliedTo: describeLine({ role, text, shown }) }
   }
   if (!line.shown) return { shop: line.text }
   return {
     shop: line.text,
     card: line.shown.variantId ? `${line.shown.productId}:${line.shown.variantId}` : `${line.shown.productId}`,
   }
+}
+
+/** True when the customer typed at least one word of this. Another script cannot be compared, so it passes. */
+function wasTyped(value: string, typed: string): boolean {
+  if (/[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(typed + value)) return /\p{L}/u.test(typed)
+  const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []
+  const known = words(typed).map((word) => word.slice(0, 4))
+  const wanted = words(value)
+  return wanted.length === 0 || wanted.some((word) => known.includes(word.slice(0, 4)))
 }
 
 /** One turn: the model decides what is meant and offered, this code owns every fact. */
@@ -306,6 +316,11 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     ...history.filter((line) => line.role === 'customer').map((line) => line.text),
     customerText,
   ].join('\n')
+  const customerLines = [...history.filter((line) => line.role === 'customer'), ...input.newMessages]
+  const heardVoice = customerLines.some((line) => line.voice)
+  const newVoice = input.newMessages.some((line) => line.voice)
+  const typedLines = customerLines.filter((line) => !line.voice).map((line) => line.text.replace(/^\[[^\]]*\]/, ''))
+  const customerTyped = typedLines.join('\n')
   const shopSaid = history.filter((line) => line.role === 'store').map((line) => line.text).join('\n')
 
   const methods = toPublicPaymentMethods(parseStoredPaymentConfig(store.payment_config))
@@ -325,6 +340,12 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   let whichQuestioned = false
   const lastSaid = history.map((line) => line.role).lastIndexOf('customer')
   const justShown = new Set(history.slice(lastSaid + 1).flatMap((line) => (line.shown ? [line.shown.productId] : [])))
+  /** Cards of the last shop turn that had any. */
+  const lastCards = new Set<string>()
+  for (const line of [...history].reverse()) {
+    if (line.role === 'customer' && lastCards.size > 0) break
+    if (line.shown) lastCards.add(itemKey(line.shown.productId, line.shown.variantId))
+  }
   const selectedNothing = !input.newMessages.some((line) => line.repliedTo)
   const selectedCards = input.newMessages
     .map((line) => line.repliedTo?.shown)
@@ -374,6 +395,24 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       selectedOption: variant?.name,
       ...describe(item),
     }
+  }
+
+  /**
+   * Items from a voice note the customer has not yet seen exactly as they will be ordered: their card,
+   * and the number of pieces when it is more than one.
+   */
+  function unconfirmedBySight(items: CheckoutItem[], open: CheckoutItem[], added: CheckoutItem[]): CheckoutItem[] {
+    const key = (item: CheckoutItem) => itemKey(item.product_id, item.variant_id)
+    const picked = new Set(selectedCards.map((shown) => itemKey(shown.productId, shown.variantId)))
+    const listed = new Set(items.map(key))
+    const onlyThese = [...lastCards].every((card) => listed.has(card))
+    return items.filter((item) => {
+      const before = open.find((row) => key(row) === key(item))
+      const seen = !added.includes(item) || picked.has(key(item)) || (onlyThese && lastCards.has(key(item)))
+      const counted =
+        item.quantity === (before?.quantity ?? 1) || new RegExp(`(?<!\\d)${item.quantity}(?!\\d)`).test(lastShopText)
+      return !seen || !counted
+    })
   }
 
   /** Resolves ids the model sent to something that can really be bought. */
@@ -643,6 +682,12 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
             .join(' '),
         }
       }
+      const unconfirmed = newVoice ? unconfirmedBySight(items, open, added) : []
+      if (unconfirmed.length > 0) {
+        return {
+          error: `Not started. They said this in a voice note, which may be misheard. Send a reply that asks if this is right, with the card of each item attached and the pieces of each in digits: ${unconfirmed.map((item) => `${item.title} (${itemKey(item.product_id, item.variant_id)}) × ${item.quantity}`).join(', ')}. Do not ask for the address yet. When they say yes, call start_checkout.`,
+        }
+      }
       const [first, ...more] = items
       return putCheckout(
         {
@@ -664,7 +709,15 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         const value = textArg(args, key)
         if (value) patch[key] = value
       }
-      if (patch.postcode && !digits(customerSaid).includes(digits(patch.postcode))) {
+      const spoken = heardVoice
+        ? (['name', 'address'] as const).filter((key) => patch[key] && !wasTyped(patch[key], customerTyped))
+        : []
+      if (spoken.length > 0) {
+        return {
+          error: `Nothing saved. The customer never typed the ${spoken.join(', ')}; a voice note is not safe for an address. Save only what they typed, and ask them kindly to type their name, full address and PIN code here.`,
+        }
+      }
+      if (patch.postcode && !digits(customerTyped).includes(digits(patch.postcode))) {
         return { error: 'The customer never typed that PIN. Save the rest without it and ask for the PIN.' }
       }
       const address = fillSmallPlace(mergeAddressDraft(checkout.address, patch, input.customerPhone ?? ''))
@@ -694,6 +747,12 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     }
     return { error: `Unknown tool ${name}` }
   }
+
+  /** A speech model picks its own script, so what they typed decides how to write back. */
+  const typedNew = input.newMessages.filter((line) => !line.voice).map((line) => line.text).join('\n')
+  const scripts = /\p{L}/u.test(heardVoice ? customerTyped : customerSaid)
+    ? { customerText: heardVoice ? customerTyped : customerSaid, newestText: typedNew }
+    : { customerText: customerSaid, newestText: customerText }
 
   function acceptReply(rawMessage: string, rawCards: string, language = ''): unknown {
     const message = plainMessage(rawMessage)
@@ -725,7 +784,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
           `They only sent an address. Keep the language of your last message, which was ${wasEnglish ? 'English' : 'not English'}: ${JSON.stringify(lastShopText)}`
         )
       }
-      problems.push(...wordingProblems({ message, customerText: customerSaid, newestText: customerText, language, cards }))
+      problems.push(...wordingProblems({ message, ...scripts, language, cards }))
     }
     if (problems.length > 0) {
       console.info('[sales-agent] reply sent back: %s', problems.join(' | '))
@@ -756,6 +815,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         : 'This is the start of the chat.',
       chatCheckout ? `OPEN CHECKOUT\n${state ? JSON.stringify(state) : 'none'}` : '',
       `NEWEST CUSTOMER MESSAGES, answer these\n${input.newMessages.map((line) => JSON.stringify(describeLine({ ...line, role: 'customer' }))).join('\n')}`,
+      heardVoice ? voiceNoteRules(/\p{L}/u.test(customerTyped)) : '',
       selected.length > 0
         ? `PRODUCTS THEY SELECTED TO REPLY TO, current facts\n${selected.map((item) => JSON.stringify(item)).join('\n')}`
         : '',

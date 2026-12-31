@@ -613,9 +613,9 @@ export async function saveVoiceText(input: {
   storeId: number
   messageId: number
   text: string
-}): Promise<void> {
+}): Promise<WhatsAppMessage | null> {
   const message = await findMessageById(input)
-  if (!message) return
+  if (!message) return null
   const { error } = await supabaseAdmin
     .from('whatsapp_messages')
     .update({
@@ -627,6 +627,8 @@ export async function saveVoiceText(input: {
   if (error) {
     throw new AppError(400, error.message, 'WHATSAPP_VOICE_TEXT_SAVE_FAILED')
   }
+
+  return message
 }
 
 /**

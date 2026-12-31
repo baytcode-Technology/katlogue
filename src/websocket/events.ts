@@ -3,6 +3,7 @@ export const SOCKET_EVENTS = {
   STORE_JOINED: 'store:joined',
   MESSAGE_NEW: 'whatsapp:message:new',
   MESSAGE_STATUS: 'whatsapp:message:status',
+  VOICE_TEXT: 'whatsapp:message:voice-text',
   CONVERSATION_UPDATED: 'whatsapp:conversation:updated',
   INSTAGRAM_MESSAGE_NEW: 'instagram:message:new',
   INSTAGRAM_CONVERSATION_UPDATED: 'instagram:conversation:updated',
@@ -31,6 +32,13 @@ export type SocketStatusPayload = {
   conversationId: number
   metaMessageId: string
   status: string
+}
+
+export type SocketVoiceTextPayload = {
+  storeId: number
+  conversationId: number
+  metaMessageId: string
+  text: string
 }
 
 export type SocketConversationPayload = {

@@ -3,7 +3,8 @@ import * as customerRepository from '../../customers/repositories/customer.repos
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import { notifyWhatsAppChat } from '../../notifications/services/send-store-notification.service.js'
 import { handleInboundInboxAi, handleInboundWhatsAppMedia } from '../../inbox-ai/index.js'
-import { hasPremiumAccess } from '../../../shared/lib/subscription.js'
+import { salesAgentEnabled } from '../../inbox-ai/agent/sales-agent.js'
+import { hasAiAccess, hasPremiumAccess } from '../../../shared/lib/subscription.js'
 import { formatWhatsAppDisplayNumber } from '../../../shared/utils/phone.js'
 import { emitToStore } from '../../../websocket/index.js'
 import { SOCKET_EVENTS } from '../../../websocket/events.js'
@@ -302,12 +303,22 @@ async function processFieldEvent(event: WebhookFieldEvent): Promise<void> {
       await answerInbound(store.id, msg, saved, redelivered)
     }
 
-    if (credentials && msg.type === 'text') {
+    const answersThisChat =
+      Boolean(result?.saved.id) && hasPremiumAccess(store) && conversation?.reply_mode !== 'manual'
+    // Blue ticks on a voice note say it was heard, so only when the AI is going to listen to it.
+    const aiListens =
+      msg.type === 'audio' &&
+      answersThisChat &&
+      salesAgentEnabled() &&
+      hasAiAccess(store) &&
+      store.ai_auto_reply_enabled === true
+
+    if (credentials && (msg.type === 'text' || aiListens)) {
       const aiWillReply =
-        Boolean(result && msg.textBody?.trim() && result.saved.id) &&
-        hasPremiumAccess(store) &&
-        ((store.ai_auto_reply_enabled === true) || store.preset_replies_enabled === true) &&
-        conversation?.reply_mode !== 'manual'
+        aiListens ||
+        (Boolean(msg.textBody?.trim()) &&
+          answersThisChat &&
+          (store.ai_auto_reply_enabled === true || store.preset_replies_enabled === true))
       void markAsRead({
         metaMessageId: msg.metaMessageId,
         credentials,

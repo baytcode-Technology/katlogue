@@ -1,3 +1,5 @@
+import { SOCKET_EVENTS, type SocketVoiceTextPayload } from '../../../websocket/events.js'
+import { emitToStore } from '../../../websocket/index.js'
 import { canTranscribe, transcribeAudio } from '../../../shared/llm/transcribe.js'
 import type { Store } from '../../stores/types/store.types.js'
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
@@ -55,6 +57,19 @@ async function hear(
   return isUsable(text, hint.hint) ? text : null
 }
 
+/** Keeps the text with the message and shows it to staff who have the chat open. */
+async function keepText(storeId: number, messageId: number, text: string): Promise<void> {
+  const message = await whatsappChatRepository.saveVoiceText({ storeId, messageId, text })
+  if (!message) return
+  const payload: SocketVoiceTextPayload = {
+    storeId: Number(storeId),
+    conversationId: Number(message.conversation_id),
+    metaMessageId: message.meta_message_id,
+    text,
+  }
+  emitToStore(storeId, SOCKET_EVENTS.VOICE_TEXT, payload)
+}
+
 /**
  * Turns the customer's new WhatsApp voice notes into text. The text is kept with the message, so it
  * is paid for once. A note that cannot be heard stays as it is, and the AI asks the customer to type.
@@ -74,9 +89,9 @@ export async function hearVoiceNotes(input: {
       try {
         const text = await withTimeLimit(hear(input.store, line, hint))
         if (!text) return line
-        await whatsappChatRepository
-          .saveVoiceText({ storeId: input.store.id, messageId: line.id as number, text })
-          .catch((err) => console.error('[voice-notes] text not saved', err))
+        await keepText(input.store.id, line.id as number, text).catch((err) =>
+          console.error('[voice-notes] text not saved', err)
+        )
         return { ...line, text, voice: true }
       } catch (err) {
         console.error('[voice-notes] could not hear message=%d', line.id, err)

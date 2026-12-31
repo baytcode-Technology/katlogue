@@ -1,4 +1,5 @@
 import { buildVersion } from './shared/lib/build-version.js'
+import { hideSecrets } from './shared/lib/safe-logging.js'
 import express from 'express'
 import cors from 'cors'
 import helmet from 'helmet'
@@ -72,6 +73,8 @@ app.use((req, res, next) => {
   return helmet()(req, res, next)
 })
 
+// Sign-in links and webhook checks carry codes and tokens in their address.
+morgan.token('url', (req) => hideSecrets((req as express.Request).originalUrl || req.url || ''))
 app.use(morgan('dev'))
 
 // Meta webhooks need raw body for signature verification (router installs raw parser).

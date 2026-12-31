@@ -133,198 +133,220 @@ function emitNewMessage(
 }
 
 export async function processWhatsAppWebhook(body: unknown): Promise<void> {
-  const events = parseWebhookFieldEvents(body)
+  let failure: unknown = null
+  for (const event of parseWebhookFieldEvents(body)) {
+    try {
+      await processFieldEvent(event)
+    } catch (err) {
+      // The other events of this delivery still count. Meta sends the failed one again.
+      console.error('[whatsapp webhook] event failed field=%s', event.field, err)
+      failure ??= err
+    }
+  }
+  if (failure) throw failure
+}
 
-  for (const event of events) {
-    // Arrives before the store has a number, so it cannot go through the store lookup below.
-    if (event.field === 'account_update') {
-      void handleAccountUpdate(event.raw).catch((err) => {
-        console.error('[whatsapp][webhook-signup] failed', err instanceof Error ? err.message : err)
+/** Starts the reply for one saved customer message. */
+async function answerInbound(
+  storeId: number,
+  msg: ParsedWebhookMessage,
+  saved: { id: number; conversation_id: number },
+  redelivered: boolean
+): Promise<void> {
+  const base = {
+    channel: 'whatsapp' as const,
+    storeId,
+    conversationId: saved.conversation_id,
+    messageId: saved.id,
+    customerKey: msg.from,
+    metaMessageId: msg.metaMessageId,
+    receivedAt: msg.timestamp,
+    redelivered,
+  }
+  if (msg.type !== 'text') {
+    await handleInboundWhatsAppMedia({
+      ...base,
+      textBody: '',
+      media: { type: msg.type, mediaId: msg.mediaId },
+    })
+  } else if (msg.textBody?.trim()) {
+    await handleInboundInboxAi({ ...base, textBody: msg.textBody })
+  }
+}
+
+async function processFieldEvent(event: WebhookFieldEvent): Promise<void> {
+  // Arrives before the store has a number, so it cannot go through the store lookup below.
+  if (event.field === 'account_update') {
+    void handleAccountUpdate(event.raw).catch((err) => {
+      console.error('[whatsapp][webhook-signup] failed', err instanceof Error ? err.message : err)
+    })
+    return
+  }
+
+  const eventKey = buildFieldEventKey(event)
+  // Meta sends an event again when we did not confirm it. Its customer messages may never have been saved.
+  const redelivered = eventKey ? !(await chatRepository.claimWebhookEvent(eventKey)) : false
+  if (redelivered && event.messages.length === 0) return
+
+  const store = await storeRepository.findStoreByWhatsAppWebhookTarget({
+    waPhoneNumberId: event.waPhoneNumberId,
+    displayPhoneNumber: event.displayPhoneNumber,
+  })
+
+  if (!store) return
+
+  const credentials = resolveStoreWhatsAppCredentials(store)
+  const businessNumber = resolveBusinessFromNumber(store, event.displayPhoneNumber)
+
+  // Contact sync
+  for (const contact of event.contacts) {
+    await customerRepository.findOrCreateByWhatsApp(store.id, contact.phone, {
+      name: contact.name ?? undefined,
+    })
+  }
+
+  if (event.contacts.length > 0) {
+    const activeJob = await syncRepository.findActiveSyncJob(store.id, 'smb_app_state_sync')
+    if (activeJob) {
+      await syncRepository.updateSyncJob({ id: activeJob.id, status: 'completed' })
+    }
+  }
+
+  // History sync
+  if (event.historyDeclined) {
+    await markHistorySyncDeclined(store.id)
+  }
+
+  for (const msg of event.historyMessages) {
+    const result = await persistMessage({
+      storeId: store.id,
+      store,
+      event,
+      msg,
+      direction: 'inbound',
+    })
+    if (result) emitNewMessage(store.id, result.saved.conversation_id, result.saved)
+  }
+
+  if (event.historyMessages.length > 0 || event.historyDeclined) {
+    const activeJob = await syncRepository.findActiveSyncJob(store.id, 'history')
+    if (activeJob) {
+      await syncRepository.updateSyncJob({
+        id: activeJob.id,
+        status: event.historyDeclined ? 'declined' : 'completed',
       })
-      continue
+    }
+  }
+
+  // Inbound messages
+  for (const msg of event.messages) {
+    if (redelivered) {
+      const known = await chatRepository.findMessageByMetaMessageId(msg.metaMessageId)
+      if (known) {
+        await answerInbound(store.id, msg, known, true)
+        continue
+      }
     }
 
-    const eventKey = buildFieldEventKey(event)
-    if (eventKey) {
-      const isNew = await chatRepository.claimWebhookEvent(eventKey)
-      if (!isNew) continue
-    }
-
-    const store = await storeRepository.findStoreByWhatsAppWebhookTarget({
-      waPhoneNumberId: event.waPhoneNumberId,
-      displayPhoneNumber: event.displayPhoneNumber,
+    const result = await persistMessage({
+      storeId: store.id,
+      store,
+      event,
+      msg,
+      direction: 'inbound',
+      incrementUnread: true,
     })
 
-    if (!store) continue
+    let conversation: Awaited<ReturnType<typeof chatRepository.findConversationById>> = null
 
-    const credentials = resolveStoreWhatsAppCredentials(store)
-    const businessNumber = resolveBusinessFromNumber(store, event.displayPhoneNumber)
+    if (result) {
+      const { saved, customer } = result
+      emitNewMessage(store.id, saved.conversation_id, saved)
 
-    // Contact sync
-    for (const contact of event.contacts) {
-      await customerRepository.findOrCreateByWhatsApp(store.id, contact.phone, {
-        name: contact.name ?? undefined,
-      })
-    }
-
-    if (event.contacts.length > 0) {
-      const activeJob = await syncRepository.findActiveSyncJob(store.id, 'smb_app_state_sync')
-      if (activeJob) {
-        await syncRepository.updateSyncJob({ id: activeJob.id, status: 'completed' })
-      }
-    }
-
-    // History sync
-    if (event.historyDeclined) {
-      await markHistorySyncDeclined(store.id)
-    }
-
-    for (const msg of event.historyMessages) {
-      const result = await persistMessage({
+      conversation = await chatRepository.findConversationById({
         storeId: store.id,
-        store,
-        event,
-        msg,
-        direction: 'inbound',
+        conversationId: saved.conversation_id,
       })
-      if (result) emitNewMessage(store.id, result.saved.conversation_id, result.saved)
-    }
 
-    if (event.historyMessages.length > 0 || event.historyDeclined) {
-      const activeJob = await syncRepository.findActiveSyncJob(store.id, 'history')
-      if (activeJob) {
-        await syncRepository.updateSyncJob({
-          id: activeJob.id,
-          status: event.historyDeclined ? 'declined' : 'completed',
+      if (conversation) {
+        emitToStore(store.id, SOCKET_EVENTS.CONVERSATION_UPDATED, {
+          storeId: Number(store.id),
+          conversation: {
+            id: Number(conversation.id),
+            customer_wa_number: conversation.customer_wa_number,
+            last_message_at: conversation.last_message_at,
+            last_message_preview: conversation.last_message_preview,
+            unread_count: Number(conversation.unread_count ?? 0),
+            reply_mode: conversation.reply_mode,
+            ai_paused_until: conversation.ai_paused_until,
+            staff_waiting_at: conversation.staff_waiting_at,
+            staff_warned_at: conversation.staff_warned_at,
+          },
         })
       }
-    }
 
-    // Inbound messages
-    for (const msg of event.messages) {
-      const result = await persistMessage({
+      void notifyWhatsAppChat({
         storeId: store.id,
-        store,
-        event,
-        msg,
-        direction: 'inbound',
-        incrementUnread: true,
+        storeSlug: store.slug,
+        conversationId: saved.conversation_id,
+        preview: formatWhatsAppMessagePreview({
+          type: saved.type,
+          textBody: saved.text_body,
+        }),
+        senderLabel: whatsAppSenderLabel(customer, msg.from),
+        customerPhone: conversation?.customer_wa_number ?? msg.from,
+      }).catch((err) => {
+        console.error('[notifications] WhatsApp push failed', err)
       })
 
-      let conversation: Awaited<ReturnType<typeof chatRepository.findConversationById>> = null
-
-      if (result) {
-        const { saved, customer } = result
-        emitNewMessage(store.id, saved.conversation_id, saved)
-
-        conversation = await chatRepository.findConversationById({
-          storeId: store.id,
-          conversationId: saved.conversation_id,
-        })
-
-        if (conversation) {
-          emitToStore(store.id, SOCKET_EVENTS.CONVERSATION_UPDATED, {
-            storeId: Number(store.id),
-            conversation: {
-              id: Number(conversation.id),
-              customer_wa_number: conversation.customer_wa_number,
-              last_message_at: conversation.last_message_at,
-              last_message_preview: conversation.last_message_preview,
-              unread_count: Number(conversation.unread_count ?? 0),
-              reply_mode: conversation.reply_mode,
-              ai_paused_until: conversation.ai_paused_until,
-              staff_waiting_at: conversation.staff_waiting_at,
-              staff_warned_at: conversation.staff_warned_at,
-            },
-          })
-        }
-
-        void notifyWhatsAppChat({
-          storeId: store.id,
-          storeSlug: store.slug,
-          conversationId: saved.conversation_id,
-          preview: formatWhatsAppMessagePreview({
-            type: saved.type,
-            textBody: saved.text_body,
-          }),
-          senderLabel: whatsAppSenderLabel(customer, msg.from),
-          customerPhone: conversation?.customer_wa_number ?? msg.from,
-        }).catch((err) => {
-          console.error('[notifications] WhatsApp push failed', err)
-        })
-
-        if (msg.type === 'text' && msg.textBody?.trim() && saved.id) {
-          handleInboundInboxAi({
-            channel: 'whatsapp',
-            storeId: store.id,
-            conversationId: saved.conversation_id,
-            messageId: saved.id,
-            textBody: msg.textBody,
-            customerKey: msg.from,
-            metaMessageId: msg.metaMessageId,
-          })
-        }
-
-        if (msg.type !== 'text' && saved.id) {
-          handleInboundWhatsAppMedia({
-            channel: 'whatsapp',
-            storeId: store.id,
-            conversationId: saved.conversation_id,
-            messageId: saved.id,
-            textBody: '',
-            customerKey: msg.from,
-            metaMessageId: msg.metaMessageId,
-            media: { type: msg.type, mediaId: msg.mediaId },
-          })
-        }
-      }
-
-      if (credentials && msg.type === 'text') {
-        const aiWillReply =
-          Boolean(result && msg.textBody?.trim() && result.saved.id) &&
-          hasPremiumAccess(store) &&
-          ((store.ai_auto_reply_enabled === true) || store.preset_replies_enabled === true) &&
-          conversation?.reply_mode !== 'manual'
-        void markAsRead({
-          metaMessageId: msg.metaMessageId,
-          credentials,
-          typing: aiWillReply,
-        }).catch((err) => {
-          console.error('[whatsapp] markAsRead failed', err)
-        })
-      }
+      await answerInbound(store.id, msg, saved, redelivered)
     }
 
-    // Phone app echoes (outbound from Business app)
-    for (const msg of event.messageEchoes) {
-      const customerPhone = msg.to ?? msg.from
-      if (!customerPhone) continue
-
-      const result = await persistMessage({
-        storeId: store.id,
-        store,
-        event,
-        msg: { ...msg, from: businessNumber, to: customerPhone },
-        direction: 'outbound',
+    if (credentials && msg.type === 'text') {
+      const aiWillReply =
+        Boolean(result && msg.textBody?.trim() && result.saved.id) &&
+        hasPremiumAccess(store) &&
+        ((store.ai_auto_reply_enabled === true) || store.preset_replies_enabled === true) &&
+        conversation?.reply_mode !== 'manual'
+      void markAsRead({
+        metaMessageId: msg.metaMessageId,
+        credentials,
+        typing: aiWillReply,
+      }).catch((err) => {
+        console.error('[whatsapp] markAsRead failed', err)
       })
+    }
+  }
 
-      if (result) emitNewMessage(store.id, result.saved.conversation_id, result.saved)
+  // Phone app echoes (outbound from Business app)
+  for (const msg of event.messageEchoes) {
+    const customerPhone = msg.to ?? msg.from
+    if (!customerPhone) continue
+
+    const result = await persistMessage({
+      storeId: store.id,
+      store,
+      event,
+      msg: { ...msg, from: businessNumber, to: customerPhone },
+      direction: 'outbound',
+    })
+
+    if (result) emitNewMessage(store.id, result.saved.conversation_id, result.saved)
+  }
+
+  // Delivery statuses
+  for (const status of event.statuses) {
+    if (status.status === 'failed') {
+      console.error('[whatsapp] message delivery failed', {
+        metaMessageId: status.metaMessageId,
+        recipientId: status.recipientId,
+        error: status.error,
+        raw: status.raw,
+      })
     }
 
-    // Delivery statuses
-    for (const status of event.statuses) {
-      if (status.status === 'failed') {
-        console.error('[whatsapp] message delivery failed', {
-          metaMessageId: status.metaMessageId,
-          recipientId: status.recipientId,
-          error: status.error,
-          raw: status.raw,
-        })
-      }
-
-      const applied = await applyMessageStatus(store.id, status)
-      if (!applied) scheduleStatusRetry(store.id, status)
-    }
+    const applied = await applyMessageStatus(store.id, status)
+    if (!applied) scheduleStatusRetry(store.id, status)
   }
 }
 

@@ -1,6 +1,7 @@
 type PendingJob = {
   timeout: ReturnType<typeof setTimeout>
   messageId: number
+  run: () => Promise<void>
 }
 
 const pending = new Map<string, PendingJob>()
@@ -25,7 +26,7 @@ export function scheduleDebouncedInboxAi(
     })
   }, waitMs)
 
-  pending.set(key, { timeout, messageId })
+  pending.set(key, { timeout, messageId, run })
 }
 
 const running = new Map<string, Promise<void>>()
@@ -39,6 +40,20 @@ export function runInChatOrder(key: string, job: () => Promise<void>): Promise<v
   }
   void next.then(forget, forget)
   return next
+}
+
+/** Stops every reply that is still waiting for its short delay, and returns them. */
+export function takePendingInboxAi(): Array<{ key: string; messageId: number; run: () => Promise<void> }> {
+  const jobs = [...pending].map(([key, job]) => {
+    clearTimeout(job.timeout)
+    return { key, messageId: job.messageId, run: job.run }
+  })
+  pending.clear()
+  return jobs
+}
+
+export function runningChats(): Promise<void>[] {
+  return [...running.values()]
 }
 
 export function getDebouncedMessageId(key: string): number | null {

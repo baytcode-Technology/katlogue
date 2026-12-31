@@ -11,6 +11,9 @@ import { processWhatsAppWebhook } from '../../whatsapp/services/process-webhook.
 
 const router = Router()
 
+/** Large history syncs take longer. Meta would send them again if we made it wait. */
+const CONFIRM_WITHIN_MS = 8_000
+
 /** History sync webhooks can exceed 100 KB; Meta retries on 5xx until accepted. */
 router.use(express.raw({ type: 'application/json', limit: '5mb' }))
 
@@ -73,23 +76,34 @@ router.post(
       }
     })())
 
+    const work =
+      objectType === 'instagram' || objectType === 'page'
+        ? processInstagramWebhook(body)
+        : objectType === 'whatsapp_business_account'
+          ? processWhatsAppWebhook(body)
+          : null
+    if (!work) {
+      console.info('[meta webhook] unhandled object type=%s', objectType || 'missing')
+      res.status(200).json({ success: true })
+      return
+    }
+
+    // Confirm only once the messages are saved. On an error Meta sends them again.
+    const outcome = await Promise.race([
+      work.then(
+        () => 'saved' as const,
+        (err) => {
+          console.error('[meta webhook] processing failed object=%s', objectType, err)
+          return 'failed' as const
+        }
+      ),
+      new Promise<'slow'>((resolve) => setTimeout(() => resolve('slow'), CONFIRM_WITHIN_MS)),
+    ])
+    if (outcome === 'failed') {
+      res.status(500).json({ success: false })
+      return
+    }
     res.status(200).json({ success: true })
-
-    if (objectType === 'instagram' || objectType === 'page') {
-      void processInstagramWebhook(body).catch((err) => {
-        console.error('[instagram webhook] processing failed', err)
-      })
-      return
-    }
-
-    if (objectType === 'whatsapp_business_account') {
-      void processWhatsAppWebhook(body).catch((err) => {
-        console.error('[whatsapp webhook] processing failed', err)
-      })
-      return
-    }
-
-    console.info('[meta webhook] unhandled object type=%s', objectType || 'missing')
   })
 )
 

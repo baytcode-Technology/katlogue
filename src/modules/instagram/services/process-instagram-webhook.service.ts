@@ -274,100 +274,131 @@ export async function processInstagramWebhook(body: unknown): Promise<void> {
     return
   }
 
+  let failure: unknown = null
   for (const event of events) {
-    console.info(
-      '[instagram webhook] event recipient=%s entry=%s sender=%s mid=%s type=%s',
-      event.recipientIgId,
-      event.entryIgId ?? 'n/a',
-      event.senderIgId,
-      event.metaMessageId,
-      event.messageType
-    )
-
-    const isNew = await chatRepository.claimWebhookEvent(event.metaMessageId)
-    if (!isNew) continue
-
-    const store = await resolveStoreForRecipient({
-      recipientIgId: event.recipientIgId,
-      entryIgId: event.entryIgId,
-    })
-    if (!store) continue
-
-    const customer = await customerRepository.findOrCreateByInstagram(
-      store.id,
-      event.senderIgId
-    )
-
-    const conversation = await chatRepository.upsertConversation({
-      storeId: store.id,
-      customerIgId: event.senderIgId,
-      igUserId: store.ig_user_id?.trim() || event.recipientIgId,
-      customerId: customer.id,
-      lastMessageAt: event.timestamp,
-      lastMessagePreview: event.preview,
-      incrementUnread: true,
-    })
-
-    const saved = await chatRepository.insertMessage({
-      storeId: store.id,
-      conversationId: conversation.id,
-      metaMessageId: event.metaMessageId,
-      direction: 'inbound',
-      fromIgId: event.senderIgId,
-      toIgId: event.recipientIgId,
-      type: event.messageType,
-      textBody: event.textBody,
-      mediaUrl: event.mediaUrl,
-      caption: event.caption,
-      status: 'received',
-      rawPayload: event.raw,
-      timestamp: event.timestamp,
-    })
-
-    if (!saved) continue
-
-    console.info(
-      '[instagram webhook] saved inbound message store=%s conversation=%s type=%s',
-      store.id,
-      conversation.id,
-      event.messageType
-    )
-
-    emitInstagramNewMessage(store.id, conversation.id, saved)
-    emitInstagramConversationUpdated(store.id, conversation)
-
-    if (!conversation.customer_ig_username) {
-      void ensureInstagramCustomerUsername({
-        store,
-        conversationId: conversation.id,
-        customerIgId: event.senderIgId,
-        existingUsername: conversation.customer_ig_username,
-      }).catch((err) => {
-        console.error('[instagram] profile lookup failed on inbound', err)
-      })
-    }
-
-    void notifyInstagramChat({
-      storeId: store.id,
-      storeSlug: store.slug,
-      conversationId: conversation.id,
-      preview: event.preview,
-      username: conversation.customer_ig_username,
-      customerIgId: conversation.customer_ig_id ?? event.senderIgId,
-    }).catch((err) => {
-      console.error('[notifications] Instagram push failed', err)
-    })
-
-    const aiText = event.caption?.trim() || (event.messageType === 'text' ? event.textBody?.trim() : null)
-    if (aiText && saved.id) {
-      handleInboundInboxAi({
-        channel: 'instagram',
-        storeId: store.id,
-        conversationId: conversation.id,
-        messageId: saved.id,
-        textBody: aiText,
-        customerKey: event.senderIgId,
-      })
+    try {
+      await processMessagingEvent(event)
+    } catch (err) {
+      // The other events of this delivery still count. Meta sends the failed one again.
+      console.error('[instagram webhook] event failed', err)
+      failure ??= err
     }
   }
+  if (failure) throw failure
+}
+
+/** Starts the reply for one saved customer message. */
+async function answerInbound(
+  event: ReturnType<typeof parseMessagingEvents>[number],
+  saved: InstagramMessage,
+  redelivered: boolean
+): Promise<void> {
+  const text = event.caption?.trim() || (event.messageType === 'text' ? event.textBody?.trim() : null)
+  if (!text) return
+  await handleInboundInboxAi({
+    channel: 'instagram',
+    storeId: saved.store_id,
+    conversationId: saved.conversation_id,
+    messageId: saved.id,
+    textBody: text,
+    customerKey: event.senderIgId,
+    receivedAt: event.timestamp,
+    redelivered,
+  })
+}
+
+async function processMessagingEvent(
+  event: ReturnType<typeof parseMessagingEvents>[number]
+): Promise<void> {
+  console.info(
+    '[instagram webhook] event recipient=%s entry=%s sender=%s mid=%s type=%s',
+    event.recipientIgId,
+    event.entryIgId ?? 'n/a',
+    event.senderIgId,
+    event.metaMessageId,
+    event.messageType
+  )
+
+  // Meta sends an event again when we did not confirm it. The message may never have been saved.
+  const redelivered = !(await chatRepository.claimWebhookEvent(event.metaMessageId))
+  const known = redelivered
+    ? await chatRepository.findMessageByMetaMessageId(event.metaMessageId)
+    : null
+  if (known) {
+    await answerInbound(event, known, true)
+    return
+  }
+
+  const store = await resolveStoreForRecipient({
+    recipientIgId: event.recipientIgId,
+    entryIgId: event.entryIgId,
+  })
+  if (!store) return
+
+  const customer = await customerRepository.findOrCreateByInstagram(
+    store.id,
+    event.senderIgId
+  )
+
+  const conversation = await chatRepository.upsertConversation({
+    storeId: store.id,
+    customerIgId: event.senderIgId,
+    igUserId: store.ig_user_id?.trim() || event.recipientIgId,
+    customerId: customer.id,
+    lastMessageAt: event.timestamp,
+    lastMessagePreview: event.preview,
+    incrementUnread: true,
+  })
+
+  const saved = await chatRepository.insertMessage({
+    storeId: store.id,
+    conversationId: conversation.id,
+    metaMessageId: event.metaMessageId,
+    direction: 'inbound',
+    fromIgId: event.senderIgId,
+    toIgId: event.recipientIgId,
+    type: event.messageType,
+    textBody: event.textBody,
+    mediaUrl: event.mediaUrl,
+    caption: event.caption,
+    status: 'received',
+    rawPayload: event.raw,
+    timestamp: event.timestamp,
+  })
+
+  if (!saved) return
+
+  console.info(
+    '[instagram webhook] saved inbound message store=%s conversation=%s type=%s',
+    store.id,
+    conversation.id,
+    event.messageType
+  )
+
+  emitInstagramNewMessage(store.id, conversation.id, saved)
+  emitInstagramConversationUpdated(store.id, conversation)
+
+  if (!conversation.customer_ig_username) {
+    void ensureInstagramCustomerUsername({
+      store,
+      conversationId: conversation.id,
+      customerIgId: event.senderIgId,
+      existingUsername: conversation.customer_ig_username,
+    }).catch((err) => {
+      console.error('[instagram] profile lookup failed on inbound', err)
+    })
+  }
+
+  void notifyInstagramChat({
+    storeId: store.id,
+    storeSlug: store.slug,
+    conversationId: conversation.id,
+    preview: event.preview,
+    username: conversation.customer_ig_username,
+    customerIgId: conversation.customer_ig_id ?? event.senderIgId,
+  }).catch((err) => {
+    console.error('[notifications] Instagram push failed', err)
+  })
+
+  await answerInbound(event, saved, redelivered)
 }

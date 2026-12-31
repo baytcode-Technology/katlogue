@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { env } from '../../../config/env.js'
 import { AppError } from '../../../shared/errors/app.error.js'
+import { SendError } from '../../../shared/errors/send-error.js'
 import type { Store } from '../../stores/types/store.types.js'
 
 export function isInstagramReadyForStore(store: Store): boolean {
@@ -155,7 +156,7 @@ export async function sendInstagramTextMessage(input: {
       axios.isAxiosError(err) && err.response?.data
         ? JSON.stringify(err.response.data)
         : 'Failed to send Instagram message'
-    throw new AppError(400, message, 'INSTAGRAM_SEND_FAILED')
+    throw new SendError(message, 'INSTAGRAM_SEND_FAILED', err)
   }
 }
 

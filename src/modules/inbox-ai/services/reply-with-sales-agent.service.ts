@@ -1,3 +1,4 @@
+import { ReplyNotSentError, SendError } from '../../../shared/errors/send-error.js'
 import { formatMoney } from '../../../shared/utils/storefront.js'
 import type { InstagramConversation } from '../../instagram/types/instagram-chat.types.js'
 import type { Store } from '../../stores/types/store.types.js'
@@ -92,9 +93,29 @@ export async function replyWithSalesAgent(input: {
   conversation: WhatsAppConversation | InstagramConversation
   messageId: number
   text: string
-  /** Runs once, right before the first message goes out. */
-  beforeSend: () => Promise<void>
+  /** Runs once, right before the first message goes out. False when the reply must not be sent. */
+  beforeSend: () => Promise<boolean>
 }): Promise<SalesAgentTurnOutcome> {
+  const key = `${input.channel}:${input.store.id}:${input.conversation.id}`
+  const answeredBefore = answeredUpTo.get(key)
+  const progress = { sent: false }
+  try {
+    return await writeAndSend(input, progress)
+  } catch (err) {
+    // Nothing reached the customer, so these messages are still unanswered.
+    if (!progress.sent) {
+      if (answeredBefore == null) answeredUpTo.delete(key)
+      else answeredUpTo.set(key, answeredBefore)
+      if (err instanceof SendError && err.notSent) throw new ReplyNotSentError(err.message)
+    }
+    throw err
+  }
+}
+
+async function writeAndSend(
+  input: Parameters<typeof replyWithSalesAgent>[0],
+  progress: { sent: boolean }
+): Promise<SalesAgentTurnOutcome> {
   const { store, channel, conversation } = input
   const conversationId = conversation.id
   const scope = { storeId: store.id, conversationId }
@@ -134,6 +155,7 @@ export async function replyWithSalesAgent(input: {
         message,
       })
     }
+    progress.sent = true
   }
 
   async function loadCheckout(): Promise<PendingCheckout | null> {
@@ -154,7 +176,7 @@ export async function replyWithSalesAgent(input: {
 
   const open = whatsapp ? await loadCheckout() : null
   if (open?.status === 'creating') {
-    await input.beforeSend()
+    if (!(await input.beforeSend())) return 'skipped'
     await sendText('The order is being placed. Please wait a moment.')
     return 'replied'
   }
@@ -181,7 +203,7 @@ export async function replyWithSalesAgent(input: {
     },
   })
 
-  await input.beforeSend()
+  if (!(await input.beforeSend())) return 'skipped'
 
   if (!whatsapp) {
     await sendText(

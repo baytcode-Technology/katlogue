@@ -27,6 +27,17 @@ function formatMetaAxiosError(err: unknown): string {
   return data.error?.message ?? JSON.stringify(err.response.data)
 }
 
+/** Meta refuses for a while after too many calls. More calls only make it last longer. */
+function isMetaRateLimit(err: unknown): boolean {
+  if (!axios.isAxiosError(err)) return false
+  const error = (err.response?.data as { error?: { code?: number; message?: string } } | undefined)?.error
+  return (
+    err.response?.status === 429 ||
+    [4, 17, 32, 613].includes(Number(error?.code)) ||
+    /too many (times|calls)|request limit/i.test(error?.message ?? '')
+  )
+}
+
 export type InstagramCustomerProfile = {
   username: string | null
   name: string | null
@@ -70,6 +81,13 @@ export async function fetchInstagramCustomerProfile(input: {
   }
 }
 
+const RECHECK_MS = 24 * 60 * 60_000
+const RETRY_MS = 10 * 60_000
+const RATE_LIMIT_RETRY_MS = 60 * 60_000
+
+/** When each account may be subscribed again. A new token starts afresh. */
+const nextSubscribe = new Map<string, { accessToken: string; at: number }>()
+
 /** Subscribe the connected IG account to webhook fields (required for DM delivery). */
 export async function subscribeInstagramWebhooks(input: {
   igUserId: string
@@ -87,6 +105,11 @@ export async function subscribeInstagramWebhooks(input: {
   ]
 
   let lastError: string | null = null
+  let retryMs = RETRY_MS
+  const allowAgainIn = (ms: number) =>
+    nextSubscribe.set(input.igUserId, { accessToken: input.accessToken, at: Date.now() + ms })
+  // Taken before the call, so chat lists opened meanwhile do not call as well.
+  allowAgainIn(RETRY_MS)
 
   for (const url of urls) {
     try {
@@ -96,6 +119,7 @@ export async function subscribeInstagramWebhooks(input: {
       })
 
       if (data.success !== false) {
+        allowAgainIn(RECHECK_MS)
         console.info('[instagram] subscribed_apps ok url=%s igUserId=%s', url, input.igUserId)
         return
       }
@@ -104,8 +128,14 @@ export async function subscribeInstagramWebhooks(input: {
     } catch (err) {
       lastError = formatMetaAxiosError(err)
       console.warn('[instagram] subscribed_apps attempt failed url=%s %s', url, lastError)
+      if (isMetaRateLimit(err)) {
+        retryMs = RATE_LIMIT_RETRY_MS
+        break
+      }
     }
   }
+
+  allowAgainIn(retryMs)
 
   throw new AppError(
     502,
@@ -118,6 +148,20 @@ export async function ensureInstagramWebhookSubscription(store: Store): Promise<
   const credentials = resolveStoreInstagramCredentials(store)
   if (!credentials) return
   await subscribeInstagramWebhooks(credentials)
+}
+
+/**
+ * Checks the subscription in the background, at most once a day per account. Connecting the store
+ * already subscribes it, so opening the chat list never waits for Meta.
+ */
+export function recheckInstagramWebhookSubscription(store: Store): void {
+  const credentials = resolveStoreInstagramCredentials(store)
+  if (!credentials) return
+  const next = nextSubscribe.get(credentials.igUserId)
+  if (next && next.accessToken === credentials.accessToken && Date.now() < next.at) return
+  void subscribeInstagramWebhooks(credentials).catch((err) => {
+    console.error('[instagram] webhook subscription recheck failed', err)
+  })
 }
 
 export async function sendInstagramTextMessage(input: {

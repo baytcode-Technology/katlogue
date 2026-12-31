@@ -54,13 +54,11 @@ export async function createRazorpaySetupTestCheckout(ownerId: string, storeId: 
   assertRazorpaySetupConfigured(stored)
 
   const checkoutToken = randomBytes(24).toString('hex')
-  const orderNumber = await orderRepository.allocateOrderNumber(store.id)
 
-  const order = await orderRepository.insertOrder({
+  const order = await orderRepository.insertOrderWithNextNumber({
     store_id: store.id,
     customer_id: null,
     conversation_id: null,
-    order_number: orderNumber,
     order_status: 'pending',
     payment_status: 'pending',
     fulfillment_status: 'unfulfilled',

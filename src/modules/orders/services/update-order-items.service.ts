@@ -1,15 +1,9 @@
-import {
-  adjustProductStock,
-  findProductsByIds,
-} from '../../products/repositories/product.repository.js'
+import { findProductsByIds } from '../../products/repositories/product.repository.js'
 import * as variantRepository from '../../products/repositories/product-variant.repository.js'
 import type { Product } from '../../products/types/product.types.js'
 import type { ProductVariant } from '../../products/types/product-variant.types.js'
 import { variantSellingPrice } from '../../products/lib/variant-price.js'
-import {
-  shouldDecrementProductStock,
-  shouldDecrementVariantStock,
-} from '../../products/utils/product-inventory.js'
+import { takeStock, type StockLine } from '../../products/services/stock.service.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import type { Store } from '../../stores/types/store.types.js'
 import { AppError } from '../../../shared/errors/app.error.js'
@@ -38,8 +32,7 @@ type BuiltLine = {
 
 async function buildLines(
   storeId: number,
-  items: OrderItemInput[],
-  offline: boolean
+  items: OrderItemInput[]
 ): Promise<BuiltLine[]> {
   const productIds = [...new Set(items.map((item) => item.product_id))]
   const products = await findProductsByIds(storeId, productIds)
@@ -67,9 +60,6 @@ async function buildLines(
       }
     } else if (item.variant_id) {
       throw new AppError(400, `Product ${product.name} has no variants`, 'INVALID_VARIANT')
-    }
-    if (!offline) {
-      // Stock is checked on replace against the restored quantity later for storefront orders.
     }
     const unit_price = variantSellingPrice(product.base_price, variant)
     lines.push({
@@ -110,31 +100,19 @@ function snapshot(line: BuiltLine): Record<string, unknown> {
   }
 }
 
-async function adjustLineStock(line: { product: Product; variant: ProductVariant | null; quantity: number }, deltaSign: 1 | -1) {
-  const delta = deltaSign * line.quantity
-  if (line.variant) {
-    if (!shouldDecrementVariantStock(line.product, line.variant)) return
-    await variantRepository.adjustVariantStock(line.variant.id, delta)
-    return
-  }
-  if (!shouldDecrementProductStock(line.product)) return
-  await adjustProductStock(line.product.id, delta)
-}
-
-async function restoreItems(storeId: number, items: OrderItem[]) {
+/** The items an order already holds, as negative quantities: only the difference moves stock. */
+async function heldStock(storeId: number, items: OrderItem[]): Promise<StockLine[]> {
+  const products = await findProductsByIds(storeId, [...new Set(items.map((item) => item.product_id))])
+  const byId = new Map(products.map((product) => [product.id, product]))
+  const lines: StockLine[] = []
   for (const item of items) {
-    const products = await findProductsByIds(storeId, [item.product_id])
-    const product = products[0]
+    const product = byId.get(item.product_id)
     if (!product) continue
     const variant = item.variant_id ? await variantRepository.findVariantById(item.variant_id) : null
-    await adjustLineStock({ product, variant, quantity: item.quantity }, 1)
+    if (item.variant_id && !variant) continue
+    lines.push({ product, variant, quantity: -item.quantity })
   }
-}
-
-async function decrementLines(lines: BuiltLine[]) {
-  for (const line of lines) {
-    await adjustLineStock(line, -1)
-  }
+  return lines
 }
 
 function lineKey(productId: number, variantId: number | null) {
@@ -234,20 +212,29 @@ export async function replaceOrderItems(input: {
   }
 
   const oldItems = await orderRepository.findOrderItemsByOrderIds([input.order.id])
-  const lines = await buildLines(input.store.id, input.items, input.offline)
-  await restoreItems(input.store.id, oldItems)
-  await orderRepository.deleteOrderItems(input.order.id)
-  const items = await orderRepository.insertOrderItems(
-    lines.map((line) => ({
-      order_id: input.order.id,
-      product_id: line.product.id,
-      variant_id: line.variant?.id ?? null,
-      quantity: line.quantity,
-      unit_price: line.unit_price,
-      snapshot: snapshot(line),
-    }))
+  const lines = await buildLines(input.store.id, input.items)
+  // Staff may knowingly sell more than the stock says. A customer adding to an open order may not.
+  const returnStock = await takeStock(
+    [...lines, ...(await heldStock(input.store.id, oldItems))],
+    { allowNegative: input.offline || input.ownerId !== null }
   )
-  await decrementLines(lines)
+  let items: OrderItem[]
+  try {
+    await orderRepository.deleteOrderItems(input.order.id)
+    items = await orderRepository.insertOrderItems(
+      lines.map((line) => ({
+        order_id: input.order.id,
+        product_id: line.product.id,
+        variant_id: line.variant?.id ?? null,
+        quantity: line.quantity,
+        unit_price: line.unit_price,
+        snapshot: snapshot(line),
+      }))
+    )
+  } catch (err) {
+    await returnStock()
+    throw err
+  }
 
   const subtotal = lines.reduce((sum, line) => sum + line.line_total, 0)
   const shippingFee = nextType === 'local_delivery' ? localDeliveryFee(policies, subtotal) : Number(input.order.shipping_fee) || 0

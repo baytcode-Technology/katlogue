@@ -66,6 +66,9 @@ export async function allocateOrderNumber(
     .gte('created_at', start)
     .lt('created_at', end)
     .like('order_number', `${numberPrefix}-%`)
+    // Newest first: one query returns at most 1000 rows, and busy stores have more orders than that.
+    .order('id', { ascending: false })
+    .limit(200)
 
   if (error) {
     throw new AppError(400, error.message, 'ORDER_NUMBER_ALLOCATE_FAILED')
@@ -97,6 +100,24 @@ export async function countOrdersInCurrentMonth(storeId: number): Promise<number
   return count ?? 0
 }
 
+const ORDER_NUMBER_TRIES = 30
+
+/** Two orders can pick the same number at the same moment. The database refuses the second, which then takes the next one. */
+export async function insertOrderWithNextNumber(
+  row: Omit<InsertOrderRow, 'order_number'>
+): Promise<Order> {
+  for (let attempt = 1; ; attempt += 1) {
+    const order_number = await allocateOrderNumber(row.store_id)
+    try {
+      return await insertOrder({ ...row, order_number })
+    } catch (err) {
+      const taken = err instanceof AppError && err.code === 'ORDER_NUMBER_TAKEN'
+      if (!taken || attempt >= ORDER_NUMBER_TRIES) throw err
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 40))
+    }
+  }
+}
+
 export async function insertOrder(row: InsertOrderRow): Promise<Order> {
 
   const { data, error } = await supabaseAdmin
@@ -119,6 +140,9 @@ export async function insertOrder(row: InsertOrderRow): Promise<Order> {
 
   if (error) {
 
+    if (error.code === '23505' && error.message.includes('order_number')) {
+      throw new AppError(409, 'Order number already used', 'ORDER_NUMBER_TAKEN')
+    }
     throw new AppError(400, error.message, 'ORDER_CREATE_FAILED')
 
   }

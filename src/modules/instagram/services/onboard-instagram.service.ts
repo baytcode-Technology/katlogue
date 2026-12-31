@@ -1,7 +1,10 @@
 import { AppError } from '../../../shared/errors/app.error.js'
 import { assertPremiumAccess } from '../../../shared/lib/subscription.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
-import { ensureInstagramWebhookSubscription } from './instagram-api.service.js'
+import {
+  ensureInstagramWebhookSubscription,
+  recheckInstagramWebhookSubscription,
+} from './instagram-api.service.js'
 import {
   exchangeCodeForAccessToken,
   exchangeForLongLivedToken,
@@ -76,13 +79,7 @@ export async function getInstagramConnectionStatus(
 
   const connected = Boolean(store.ig_user_id && store.ig_access_token)
 
-  if (connected) {
-    try {
-      await ensureInstagramWebhookSubscription(store)
-    } catch (err) {
-      console.error('[instagram] webhook subscription ensure failed on status check', err)
-    }
-  }
+  if (connected) recheckInstagramWebhookSubscription(store)
 
   return {
     connected,

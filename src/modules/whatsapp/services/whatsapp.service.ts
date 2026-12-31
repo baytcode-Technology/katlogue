@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { env } from '../../../config/env.js'
 import { AppError } from '../../../shared/errors/app.error.js'
+import { SendError } from '../../../shared/errors/send-error.js'
 import {
   verifyMetaWebhookSignature,
   verifyMetaWebhookSubscribe,
@@ -319,7 +320,7 @@ export async function sendTextMessage(
     return { metaMessageId, raw: data }
   } catch (err) {
     if (err instanceof AppError) throw err
-    throw new AppError(400, metaErrorMessage(err, 'Failed to send WhatsApp message'), 'WHATSAPP_SEND_FAILED')
+    throw new SendError(metaErrorMessage(err, 'Failed to send WhatsApp message'), 'WHATSAPP_SEND_FAILED', err)
   }
 }
 

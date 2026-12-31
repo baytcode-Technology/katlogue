@@ -1,3 +1,4 @@
+import { buildVersion } from './shared/lib/build-version.js'
 import express from 'express'
 import cors from 'cors'
 import helmet from 'helmet'
@@ -91,6 +92,8 @@ app.get('/', (_req, res) => {
   res.json({
     success: true,
     message: 'Katlog API Running',
+    /** Compare with the latest GitHub commit to confirm a deploy. */
+    version: buildVersion,
     /** Present on Railway — compare with GitHub commit to confirm deploy */
     deploy:
       process.env.RAILWAY_GIT_COMMIT_SHA || process.env.RAILWAY_GIT_BRANCH

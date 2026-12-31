@@ -106,6 +106,20 @@ export async function tryMarkAiDisclosureSent(input: {
   return Boolean(data)
 }
 
+/** The notice did not go out, so the next reply has to carry it. */
+export async function unmarkAiDisclosureSent(input: {
+  channel: InboxChannel
+  storeId: number
+  conversationId: number
+}): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from(tableForChannel(input.channel))
+    .update({ ai_disclosure_sent: false })
+    .eq('store_id', input.storeId)
+    .eq('id', input.conversationId)
+  if (error) console.error('[inbox-ai] disclosure reset failed:', error.message)
+}
+
 export async function markStaffWarned(input: {
   channel: InboxChannel
   storeId: number

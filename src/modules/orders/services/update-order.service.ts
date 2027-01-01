@@ -1,6 +1,7 @@
 import * as orderRepository from '../repositories/order.repository.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import { AppError } from '../../../shared/errors/app.error.js'
+import { holdStockAgain } from './order-stock.service.js'
 import type { Order, UpdateOrderInput } from '../types/order.types.js'
 
 export async function updateOrderStatuses(
@@ -17,6 +18,9 @@ export async function updateOrderStatuses(
   }
 
   const order = await orderRepository.updateOrder(orderId, input)
+
+  // Staff bring back an order that was cancelled for not being paid.
+  if (order.order_status !== 'cancelled') await holdStockAgain(order)
 
   if (input.payment_status === 'paid' || input.payment_status === 'refunded') {
     const payment = await orderRepository.findPaymentByOrderId(orderId)

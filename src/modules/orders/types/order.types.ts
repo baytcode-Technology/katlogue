@@ -147,6 +147,9 @@ export type Order = {
 
   merchant_viewed_at: string | null
 
+  /** Set when the order was never paid and its stock was given back. */
+  stock_released_at?: string | null
+
   created_at: string
 
   updated_at: string

@@ -167,3 +167,29 @@ export async function notifyNewOrder(input: {
     },
   })
 }
+
+/** The order had been cancelled as unpaid, so the shop may not be expecting it. */
+export async function notifyLatePayment(input: {
+  storeId: number
+  orderId: number
+  orderNumber: string
+  short: boolean
+}): Promise<void> {
+  const store = await storeRepository.findStoreById(input.storeId)
+  if (!store) return
+  await sendStoreNotification({
+    storeId: input.storeId,
+    kind: 'order_online',
+    title: store.slug,
+    body: `Order ${input.orderNumber} was paid late and is confirmed.${
+      input.short ? ' The items may be sold out, please check your stock.' : ''
+    }`,
+    data: {
+      type: 'order',
+      orderId: String(input.orderId),
+      orderNumber: input.orderNumber,
+      source: 'storefront',
+      storeSlug: store.slug,
+    },
+  })
+}

@@ -95,3 +95,41 @@ export async function hasPaidCheckoutForStore(storeId: number): Promise<boolean>
 
   return (count ?? 0) > 0
 }
+
+/** Fixes the end date of a confirmed payment once. A retry or a second server gets the same date. */
+export async function claimCheckoutPeriod(checkoutId: number, expiresAt: string): Promise<string> {
+  const { data, error } = await supabaseAdmin
+    .from('subscription_checkouts')
+    .update({ period_expires_at: expiresAt })
+    .eq('id', checkoutId)
+    .is('period_expires_at', null)
+    .select('period_expires_at')
+
+  if (error) {
+    throw new AppError(400, error.message, 'SUBSCRIPTION_CHECKOUT_UPDATE_FAILED')
+  }
+  if (data && data.length > 0) return expiresAt
+
+  const claimed = (await findCheckoutById(checkoutId))?.period_expires_at
+  if (!claimed) {
+    throw new AppError(404, 'Subscription checkout not found', 'CHECKOUT_NOT_FOUND')
+  }
+  return claimed
+}
+
+/** End date of a confirmed payment for this store whose plan is not switched on yet. */
+export async function findUnfinishedPeriod(storeId: number): Promise<string | null> {
+  const { data, error } = await supabaseAdmin
+    .from('subscription_checkouts')
+    .select('period_expires_at')
+    .eq('store_id', storeId)
+    .eq('status', 'pending')
+    .not('period_expires_at', 'is', null)
+    .order('period_expires_at', { ascending: false })
+    .limit(1)
+
+  if (error) {
+    throw new AppError(400, error.message, 'SUBSCRIPTION_CHECKOUT_LOOKUP_FAILED')
+  }
+  return (data?.[0]?.period_expires_at as string | undefined) ?? null
+}

@@ -58,6 +58,7 @@ import {
   readDineInTableNumber,
   resolveDineInTable,
 } from './fulfillment.service.js'
+import { releaseEarlierAttempts } from './unpaid-orders.service.js'
 import { appendItemsToOpenOrder } from './update-order-items.service.js'
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
 import * as instagramChatRepository from '../../instagram/repositories/instagram-chat.repository.js'
@@ -384,6 +385,8 @@ export async function createOrder(
       }
     }
   }
+
+  if (isStorefront && customerId) await releaseEarlierAttempts(storeId, customerId)
 
   const productIds = [...new Set(input.items.map((i) => i.product_id))]
   const products = await findProductsByIds(storeId, productIds)

@@ -3,6 +3,7 @@ import http from 'http'
 import app from './app.js'
 import { env, isPaymentEncryptionConfigured } from './config/env.js'
 import { drainWaitingReplies, startWaitingReplies, waitingReplyHandlers } from './modules/inbox-ai/index.js'
+import { startUnpaidOrderCheck, stopUnpaidOrderCheck } from './modules/orders/services/unpaid-orders.service.js'
 import { initSocketServer } from './websocket/index.js'
 
 const httpServer = http.createServer(app)
@@ -17,7 +18,9 @@ if (!isPaymentEncryptionConfigured()) {
 httpServer.listen(env.PORT, () => {
   console.log(`Server running on port ${env.PORT}`)
   // Only the built server picks up lost replies. A developer's computer may share the live database.
-  startWaitingReplies(waitingReplyHandlers, { retry: import.meta.url.endsWith('.js') })
+  const live = import.meta.url.endsWith('.js')
+  startWaitingReplies(waitingReplyHandlers, { retry: live })
+  if (live) startUnpaidOrderCheck()
 })
 
 const DRAIN_MS = 25_000
@@ -29,7 +32,7 @@ async function stop(signal: string): Promise<void> {
   console.log(`${signal}: finishing replies before stopping`)
   httpServer.close()
   try {
-    await drainWaitingReplies(DRAIN_MS)
+    await Promise.all([drainWaitingReplies(DRAIN_MS), stopUnpaidOrderCheck()])
   } catch (err) {
     console.error('Stopping with unfinished replies', err)
   }

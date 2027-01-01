@@ -78,7 +78,12 @@ export async function processRazorpayWebhook(rawBody: string, signature: string 
     throw new AppError(401, 'Invalid Razorpay webhook signature', 'INVALID_WEBHOOK_SIGNATURE')
   }
 
-  if (payment.provider_payment_id && providerPaymentId === payment.provider_payment_id) {
+  // A payment that failed first can still succeed later with the same id.
+  if (
+    payment.status !== 'failed' &&
+    payment.provider_payment_id &&
+    providerPaymentId === payment.provider_payment_id
+  ) {
     return
   }
 

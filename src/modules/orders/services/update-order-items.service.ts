@@ -3,11 +3,12 @@ import * as variantRepository from '../../products/repositories/product-variant.
 import type { Product } from '../../products/types/product.types.js'
 import type { ProductVariant } from '../../products/types/product-variant.types.js'
 import { variantSellingPrice } from '../../products/lib/variant-price.js'
-import { takeStock, type StockLine } from '../../products/services/stock.service.js'
+import { takeStock } from '../../products/services/stock.service.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import type { Store } from '../../stores/types/store.types.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import { parseShopPolicies } from '../../../shared/lib/shop-policies.js'
+import { heldStock } from './order-stock.service.js'
 import * as orderRepository from '../repositories/order.repository.js'
 import type { Order, OrderItem, OrderItemInput } from '../types/order.types.js'
 import {
@@ -98,21 +99,6 @@ function snapshot(line: BuiltLine): Record<string, unknown> {
         }
       : null,
   }
-}
-
-/** The items an order already holds, as negative quantities: only the difference moves stock. */
-async function heldStock(storeId: number, items: OrderItem[]): Promise<StockLine[]> {
-  const products = await findProductsByIds(storeId, [...new Set(items.map((item) => item.product_id))])
-  const byId = new Map(products.map((product) => [product.id, product]))
-  const lines: StockLine[] = []
-  for (const item of items) {
-    const product = byId.get(item.product_id)
-    if (!product) continue
-    const variant = item.variant_id ? await variantRepository.findVariantById(item.variant_id) : null
-    if (item.variant_id && !variant) continue
-    lines.push({ product, variant, quantity: -item.quantity })
-  }
-  return lines
 }
 
 function lineKey(productId: number, variantId: number | null) {

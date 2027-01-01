@@ -1,6 +1,11 @@
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import * as checkoutRepository from '../repositories/subscription-checkout.repository.js'
-import { computeBusinessExpiry, planFromCheckout } from '../../../shared/lib/subscription.js'
+import {
+  computeBusinessExpiry,
+  getSubscriptionExpiryEndMs,
+  planFromCheckout,
+  type SubscriptionPlan,
+} from '../../../shared/lib/subscription.js'
 import { areSilverGoldPlansReady } from '../../../shared/lib/plan-rollout.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import { verifyPlatformPaymentSignature } from './platform-razorpay.service.js'
@@ -9,30 +14,26 @@ import {
   isPaddleTransactionPaid,
 } from './platform-paddle.service.js'
 
+function laterDate(a: string | null, b: string | null): string | null {
+  if (!a || !b) return a ?? b
+  return getSubscriptionExpiryEndMs(a) >= getSubscriptionExpiryEndMs(b) ? a : b
+}
+
+/**
+ * Only call for a payment the provider has confirmed. "paid" is written last, so a failure
+ * at any point leaves the checkout open and the provider's or the app's next try finishes it.
+ * The end date is fixed first, so trying again never adds a second month.
+ */
 export async function activateSubscriptionFromCheckout(input: {
   checkoutId: number
   providerPaymentId: string
   paidAt?: string
+  /** Keeps this plan as it is, for renewals. */
+  plan?: SubscriptionPlan
 }): Promise<{ store: Awaited<ReturnType<typeof storeRepository.activateBusinessSubscription>> }> {
   const checkout = await checkoutRepository.findCheckoutById(input.checkoutId)
   if (!checkout) {
     throw new AppError(404, 'Subscription checkout not found', 'CHECKOUT_NOT_FOUND')
-  }
-
-  if (checkout.status === 'paid' && checkout.provider_payment_id === input.providerPaymentId) {
-    const store = await storeRepository.findStoreById(checkout.store_id)
-    if (!store) {
-      throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
-    }
-    return { store }
-  }
-
-  if (checkout.status === 'paid') {
-    const store = await storeRepository.findStoreById(checkout.store_id)
-    if (!store) {
-      throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
-    }
-    return { store }
   }
 
   const store = await storeRepository.findStoreById(checkout.store_id)
@@ -40,22 +41,37 @@ export async function activateSubscriptionFromCheckout(input: {
     throw new AppError(404, 'Store not found', 'STORE_NOT_FOUND')
   }
 
-  const expiresAt = computeBusinessExpiry(store.subscription_expires_at)
-  const paidAt = input.paidAt ?? new Date().toISOString()
+  if (checkout.status === 'paid') return { store }
+
+  const expiresAt =
+    checkout.period_expires_at ??
+    (await checkoutRepository.claimCheckoutPeriod(
+      checkout.id,
+      computeBusinessExpiry(
+        laterDate(
+          store.subscription_expires_at,
+          await checkoutRepository.findUnfinishedPeriod(checkout.store_id)
+        )
+      )
+    ))
+
+  // A later payment may already have moved the store further. Never shorten that.
+  const alreadyLater =
+    store.subscription_expires_at !== null &&
+    getSubscriptionExpiryEndMs(store.subscription_expires_at) > getSubscriptionExpiryEndMs(expiresAt)
+  const updatedStore = alreadyLater
+    ? store
+    : await storeRepository.activateStoreSubscription(
+        checkout.store_id,
+        expiresAt,
+        input.plan ?? planFromCheckout(checkout.plan, await areSilverGoldPlansReady())
+      )
 
   await checkoutRepository.updateCheckout(checkout.id, {
     status: 'paid',
     provider_payment_id: input.providerPaymentId,
-    paid_at: paidAt,
-    period_expires_at: expiresAt,
+    paid_at: input.paidAt ?? new Date().toISOString(),
   })
-
-  const silverGoldReady = await areSilverGoldPlansReady()
-  const updatedStore = await storeRepository.activateStoreSubscription(
-    checkout.store_id,
-    expiresAt,
-    planFromCheckout(checkout.plan, silverGoldReady)
-  )
   return { store: updatedStore }
 }
 
@@ -109,9 +125,14 @@ export async function activatePaddleTransaction(transactionId: string): Promise<
 
   const checkout = await checkoutRepository.findCheckoutByProviderOrderId(transaction.id)
   if (checkout) {
+    // A renewal whose first try failed keeps the plan that was written down for it.
+    const renewalOf = transaction.subscription_id
+      ? await storeRepository.findStoreByPaddleSubscriptionId(transaction.subscription_id)
+      : null
     await activateSubscriptionFromCheckout({
       checkoutId: checkout.id,
       providerPaymentId: transaction.id,
+      ...(renewalOf ? { plan: checkout.plan } : {}),
     })
     await rememberPaddleSubscription(checkout.store_id, transaction.subscription_id)
     return
@@ -122,7 +143,6 @@ export async function activatePaddleTransaction(transactionId: string): Promise<
   const store = await storeRepository.findStoreByPaddleSubscriptionId(transaction.subscription_id)
   if (!store) return
 
-  const expiresAt = computeBusinessExpiry(store.subscription_expires_at)
   const silverGoldReady = await areSilverGoldPlansReady()
   const renewalPlan =
     !silverGoldReady
@@ -136,7 +156,7 @@ export async function activatePaddleTransaction(transactionId: string): Promise<
           : 'gold'
   const renewalAmount =
     renewalPlan === 'silver' ? 14 : renewalPlan === 'business' ? 20 : 30
-  let renewal
+  let renewal: { id: number } | null
   try {
     renewal = await checkoutRepository.insertCheckout({
       store_id: store.id,
@@ -148,18 +168,17 @@ export async function activatePaddleTransaction(transactionId: string): Promise<
       plan: renewalPlan,
     })
   } catch {
-    const raced = await checkoutRepository.findCheckoutByProviderOrderId(transaction.id)
-    if (raced?.status === 'paid') return
+    renewal = await checkoutRepository.findCheckoutByProviderOrderId(transaction.id)
+  }
+  if (!renewal) {
     throw new AppError(400, 'Could not record Paddle renewal', 'SUBSCRIPTION_CHECKOUT_CREATE_FAILED')
   }
 
-  await checkoutRepository.updateCheckout(renewal.id, {
-    status: 'paid',
-    provider_payment_id: transaction.id,
-    paid_at: new Date().toISOString(),
-    period_expires_at: expiresAt,
+  await activateSubscriptionFromCheckout({
+    checkoutId: renewal.id,
+    providerPaymentId: transaction.id,
+    plan: renewalPlan,
   })
-  await storeRepository.activateStoreSubscription(store.id, expiresAt, renewalPlan)
 }
 
 export async function activateSubscriptionByProviderOrderId(input: {

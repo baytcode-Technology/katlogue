@@ -27,6 +27,31 @@ export type RazorpayOrderPayload = {
   currency: string
 }
 
+const LOOKUP_MS = 8_000
+
+/** The payment that succeeded for this Razorpay order, or null when nobody has paid. */
+export async function findRazorpayPayment(
+  storedConfig: StoredPaymentConfig,
+  providerOrderId: string
+): Promise<{ id: string; status: 'captured' | 'authorized' } | null> {
+  const { key_id, key_secret } = assertRazorpayConfigured(storedConfig)
+  const client = new Razorpay({ key_id, key_secret })
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Razorpay did not answer in time')), LOOKUP_MS)
+  })
+  try {
+    const { items } = await Promise.race([client.orders.fetchPayments(providerOrderId), late])
+    for (const status of ['captured', 'authorized'] as const) {
+      const match = items.find((item) => item.status === status)
+      if (match) return { id: match.id, status }
+    }
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function createRazorpayOrder(input: {
   storedConfig: StoredPaymentConfig
   amount: number

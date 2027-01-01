@@ -1,4 +1,5 @@
 import { buildVersion } from './shared/lib/build-version.js'
+import { hideSecretFields } from './shared/lib/hide-secret-fields.js'
 import { hideSecrets } from './shared/lib/safe-logging.js'
 import express from 'express'
 import cors from 'cors'
@@ -32,6 +33,8 @@ import { platformAdminUsersRoutes } from './modules/platform-admin-users/index.j
 import { errorMiddleware } from './shared/middleware/error.middleware.js'
 
 const app = express()
+
+app.set('json replacer', hideSecretFields)
 
 if (process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true') {
   app.set('trust proxy', 1)

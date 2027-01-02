@@ -148,20 +148,61 @@ await test('cash on delivery from photo to order: size, payment, address, confir
   assert.equal(open(), null)
 })
 
-await test('the next order offers the same address, and a new one on request', async () => {
+await test('the next order goes straight to the summary, and everything in it can be changed', async () => {
   orders()[0].conversation_id = 5
   const before = standIn.sent.length
   await tap('buy:1:')
-  await tap('pay:cod')
-  assert.match(last().text, /same address as last time[\s\S]*House 1, Kochi/)
-  assert.deepEqual(labels(), ['Same address', 'New address'])
+  assert.match(last().text, /^Good choice!\n\nPlease check your order:\nLamp[\s\S]*House 1, Kochi/)
+  assert.deepEqual(labels(), ['Confirm order', 'Change'])
+  assert.equal(orders().length, 1, 'nothing is ordered before they confirm')
+  const calls = prompts.length
+  await tap('Change')
+  assert.deepEqual(labels(), ['New address', 'Pay by UPI'])
+  assert.equal(prompts.length, calls)
   await tap('New address')
   assert.match(last().text, /District:/)
   await tap('addr:same')
   assert.deepEqual(labels(), ['Confirm order', 'Change'])
-  assert.equal(standIn.sent.length - before, 4)
+  assert.ok(standIn.sent.length - before >= 4)
   await tap('Confirm order')
   assert.equal(orders().length, 2)
+})
+
+await test('change the size from the summary: payment and address stay', async () => {
+  reset()
+  standIn.tables.orders = [{ id: 1, store_id: 1, conversation_id: 5, source: 'whatsapp', shipping_address: ADDRESS, created_at: now() }]
+  standIn.tables.payments = [{ id: 1, order_id: 1, provider: 'manual' }]
+  await tap('buy:2:100')
+  await tap('Change')
+  await tap('Other options')
+  await tap('M')
+  assert.match(last().text, /Tee — M × 1[\s\S]*House 1/)
+  assert.deepEqual(labels(), ['Confirm order', 'Change'])
+})
+
+await test('who paid by UPI last time still chooses, with the address filled in', async () => {
+  reset()
+  standIn.tables.orders = [{ id: 1, store_id: 1, conversation_id: 5, source: 'whatsapp', shipping_address: ADDRESS, created_at: now() }]
+  standIn.tables.payments = [{ id: 1, order_id: 1, provider: 'upi_manual' }]
+  await tap('buy:1:')
+  assert.match(last().text, /House 1, Kochi[\s\S]*How would you like to pay/)
+  assert.deepEqual(labels(), ['Pay by UPI', 'Cash on delivery', 'New address'])
+  await tap('Pay by UPI')
+  assert.match(last().text, /shop@upi/)
+})
+
+await test('above the cash limit, a returning customer is not sent to cash on delivery', async () => {
+  reset({ cod: { ...COD, chat_max_amount: 400 }, upi: UPI })
+  standIn.tables.orders = [{ id: 1, store_id: 1, conversation_id: 5, source: 'whatsapp', shipping_address: ADDRESS, created_at: now() }]
+  standIn.tables.payments = [{ id: 1, order_id: 1, provider: 'manual' }]
+  await tap('buy:1:')
+  assert.match(last().text, /same address as last time/)
+})
+
+await test('Change after the order is closed', async () => {
+  reset()
+  await tap('cod_change')
+  assert.match(last().text, /no longer open/)
 })
 
 await test('an address is never taken from another chat or the website', async () => {

@@ -130,7 +130,7 @@ await test('without a welcome message the AI puts the categories under its own l
   reset()
   await say('what do you have here', browse('categories'))
   assert.equal(standIn.sent.length, 1)
-  assert.match(last().text, /^What would you like to see\?$/)
+  assert.match(last().text, /^What would you like to see\?\n\nYou can also see everything/)
   assert.deepEqual(labels(), menu)
 })
 
@@ -249,7 +249,7 @@ await test('the AI can open one category, and several matches go out as cards in
   reset()
   await say('something to wear under 400', show('100,101,3:103', 'These fit.'))
   assert.equal(standIn.sent.length, 1)
-  assert.match(last().text, /^These fit\.\nShirt 0 · ₹300\nShirt 1 · ₹301\nKurti — M · ₹700$/)
+  assert.match(last().text, /^These fit\.\n\nYou can also[^\n]*\nhttps?:[^\n]*\nShirt 0 · ₹300\nShirt 1 · ₹301\nKurti — M · ₹700$/)
   assert.deepEqual(last().buttons.map((button) => button.id), ['buy:100:', 'buy:101:', 'buy:3:103'])
   await say('is the second one cotton', show('', 'Yes.'))
   assert.match(prompts[1], /"cards":\["100","101","3:103"\]/)
@@ -270,6 +270,50 @@ await test('a category name the shop does not have goes back to the AI', async (
   await say('show me shoes please now', browse('Shoes'), show('', 'We do not have shoes.'))
   assert.match(last().text, /do not have shoes/)
   assert.equal(standIn.sent.length, 1)
+})
+
+await test('the website link comes with the first things they see, once', async () => {
+  reset()
+  await say('what do you have here', browse('categories', 'Welcome to Shop! What are you looking for today?'))
+  assert.match(last().text, /today\?\n\nYou can also see everything and order on our website:\nhttps?:\/\//)
+  await say('show me two shirts please', show('100,101', 'Here you go.'))
+  assert.doesNotMatch(last().text, /http/)
+  reset()
+  await say('show me two shirts please', show('100,101', 'Here you go.'))
+  assert.match(last().text, /^Here you go\.\n\nYou can also see everything/)
+  reset()
+  await say('tell me about delivery please', show('', 'It takes a few days.'))
+  assert.doesNotMatch(last().text, /http/)
+})
+
+await test('a welcome of their own that forgot the website still gets the link', async () => {
+  reset(undefined, { welcome_message_enabled: true, welcome_message: 'Hello from {shop_name}' })
+  await say('Hi')
+  assert.match(last().text, /^Hello from Shop[\s\S]*website:\nhttps?:/)
+  reset(undefined, { welcome_message_enabled: true, welcome_message: 'Hello, see {store_link}' })
+  await say('Hi')
+  assert.equal(last().text.match(/http/g)?.length, 1)
+})
+
+await test('"price is high" gets a cheaper one of the same kind, when there is one', async () => {
+  reset()
+  await say('show me shirt 5 please', show('105'))
+  await say('vila kooduthal aanallo', show('', 'Kurakkan pattilla.'), show('104', 'Ithu kurachu kuravaanu.'))
+  assert.match(prompts.length === 3 ? last().text : '', /Shirt 4[\s\S]*₹304/)
+  reset()
+  await say('show me shirt 0 please', show('100'))
+  await say('price is too high', show('', 'This is our lowest priced shirt.'))
+  assert.match(last().text, /lowest priced/)
+  assert.equal(prompts.length, 2)
+})
+
+await test('asking for the website gets the link, and a size chart is never made up', async () => {
+  reset()
+  await say('website undo?', show('', 'Undu sir, nokki order cheyyam.'), show('', 'Undu sir: https://shop.aishopy.io'))
+  assert.equal(prompts.length, 2)
+  reset()
+  await say('which size fits me please', show('', 'Please see the size chart.'), show('', 'Which size do you usually wear?'))
+  assert.match(last().text, /usually wear/)
 })
 
 await test('switched off, nothing of this appears', async () => {

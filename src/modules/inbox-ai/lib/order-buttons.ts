@@ -35,6 +35,8 @@ export const buyId = (productId: number, variantId: number | null) => `buy:${pro
 export const optionsId = (productId: number) => `opt:${productId}::0`
 export const menuId = (page: number) => `menu:${page}`
 export const categoryId = (category: string, page: number) => `cat:${category}:${page}`
+/** Under the cash on delivery summary. */
+export const CHANGE = 'cod_change'
 export const SAME_ADDRESS = 'addr:same'
 export const NEW_ADDRESS = 'addr:new'
 
@@ -62,7 +64,7 @@ export function parseOrderTap(id: string): OrderTap | null {
 export const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`)
 
 /** What the photos show first, size last: a size is only useful once the rest is known. */
-function optionNames(variants: ProductVariant[]): string[] {
+export function optionNames(variants: ProductVariant[]): string[] {
   const names = [...new Set(variants.flatMap((variant) => Object.keys(variant.options ?? {})))]
   const photo = photoOption(variants)
   const rank = (name: string) => (name === photo ? 0 : /size/i.test(name) ? 2 : 1)
@@ -194,7 +196,8 @@ const EN = {
   more: 'Show more',
   categories: 'All categories',
   seeProducts: 'See products',
-  browse: 'What would you like to see? Tap one, or just type what you want.',
+  browse: 'What are you looking for? Just type it, or tap to see what we have.',
+  site: (url: string) => `You can also see everything and order on our website:\n${url}`,
   swipe: 'Swipe to see them all, and tap the one you like.',
   emptyCategory: 'Nothing is left there right now. Please pick another one, or just type what you want.',
   moreProducts: (url: string) => `There is more. You can also see everything with photos on our website:\n${url}`,
@@ -205,6 +208,7 @@ const EN = {
   orType: 'Not in the list? Just type the one you want.',
   pay: 'How would you like to pay?',
   sameAddress: 'Deliver to the same address as last time?',
+  change: 'What would you like to change? Tap one, or just type it.',
   address:
     'Please send your delivery address in one message:\n\nName:\nAddress:\nCity:\nDistrict:\nState:\nPIN code:\nLandmark (if any):',
   missing: (fields: string) => `Please also send: ${fields}.`,
@@ -220,7 +224,8 @@ export type OrderTexts = typeof EN
 
 const MANGLISH: OrderTexts = {
   ...EN,
-  browse: 'Enthaanu kaanendath? Onnu tap cheyyu, allenkil vendath type cheytholu.',
+  browse: 'Enthaanu nokkunnath? Type cheytholu, allenkil thazhe tap cheythu nokku.',
+  site: (url) => `Website-il ellaam kaanaam, avide ninnum order cheyyaam:\n${url}`,
   swipe: 'Swipe cheythu nokku, ishtappettath tap cheytholu.',
   emptyCategory: 'Athil ippol onnum illa. Vere onnu nokkamo, allenkil vendath type cheytholu.',
   moreProducts: (url) => `Iniyum undu. Ellaam photo sahitham website-il kaanaam:\n${url}`,
@@ -230,6 +235,7 @@ const MANGLISH: OrderTexts = {
   good: 'Nalla choice!',
   orType: 'List-il illenkil vendath type cheytholu.',
   pay: 'Engane pay cheyyum?',
+  change: 'Enthaanu maattendath? Onnu tap cheyyu, allenkil type cheytholu.',
   sameAddress: 'Kazhinja thavanathe address-il thanne ayakkatte?',
   address:
     'Delivery address oru message-il ayakkamo:\n\nName:\nAddress:\nCity:\nDistrict:\nState:\nPIN code:\nLandmark (undenkil):',
@@ -244,7 +250,8 @@ const MANGLISH: OrderTexts = {
 
 const MALAYALAM: OrderTexts = {
   ...EN,
-  browse: 'എന്താണ് കാണേണ്ടത്? ഒന്ന് ടാപ്പ് ചെയ്യൂ, അല്ലെങ്കിൽ വേണ്ടത് ടൈപ്പ് ചെയ്താൽ മതി.',
+  browse: 'എന്താണ് നോക്കുന്നത്? ടൈപ്പ് ചെയ്താൽ മതി, അല്ലെങ്കിൽ താഴെ ടാപ്പ് ചെയ്ത് നോക്കൂ.',
+  site: (url) => `വെബ്സൈറ്റിൽ എല്ലാം കാണാം, അവിടെനിന്നും ഓർഡർ ചെയ്യാം:\n${url}`,
   swipe: 'സ്വൈപ്പ് ചെയ്ത് നോക്കൂ, ഇഷ്ടപ്പെട്ടത് ടാപ്പ് ചെയ്താൽ മതി.',
   emptyCategory: 'അതിൽ ഇപ്പോൾ ഒന്നും ഇല്ല. വേറെ ഒന്ന് നോക്കാമോ, അല്ലെങ്കിൽ വേണ്ടത് ടൈപ്പ് ചെയ്താൽ മതി.',
   moreProducts: (url) => `ഇനിയും ഉണ്ട്. എല്ലാം ഫോട്ടോ സഹിതം വെബ്സൈറ്റിൽ കാണാം:\n${url}`,
@@ -254,6 +261,7 @@ const MALAYALAM: OrderTexts = {
   good: 'നല്ല ചോയ്സ്!',
   orType: 'ലിസ്റ്റിൽ ഇല്ലെങ്കിൽ വേണ്ടത് ടൈപ്പ് ചെയ്താൽ മതി.',
   pay: 'എങ്ങനെ പേ ചെയ്യും?',
+  change: 'എന്താണ് മാറ്റേണ്ടത്? ഒന്ന് ടാപ്പ് ചെയ്യൂ, അല്ലെങ്കിൽ ടൈപ്പ് ചെയ്താൽ മതി.',
   sameAddress: 'കഴിഞ്ഞ തവണത്തെ അഡ്രസിൽ തന്നെ അയക്കട്ടെ?',
   address:
     'ഡെലിവറി അഡ്രസ് ഒറ്റ മെസ്സേജിൽ അയക്കാമോ:\n\nName:\nAddress:\nCity:\nDistrict:\nState:\nPIN code:\nLandmark (ഉണ്ടെങ്കിൽ):',

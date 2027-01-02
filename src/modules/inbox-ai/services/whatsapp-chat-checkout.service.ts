@@ -60,6 +60,7 @@ import {
 import { filterSessionHistory, orderConfirmedAfter } from './conversation-history.service.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 import { readPaymentScreenshot } from './read-payment-screenshot.service.js'
+import { CHANGE } from '../lib/order-buttons.js'
 import {
   sendAutoReplyWhatsAppImage,
   sendAutoReplyWhatsAppText,
@@ -314,7 +315,7 @@ export async function sendCodSummary(input: {
     message,
     buttons: [
       { id: `${CONFIRM}${input.confirmId}`, title: 'Confirm order' },
-      { id: 'cod_change', title: 'Change' },
+      { id: CHANGE, title: 'Change' },
     ],
   })
 }

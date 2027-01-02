@@ -1,20 +1,16 @@
 import axios from 'axios'
 import { formatMoney } from '../../../shared/utils/storefront.js'
 import { countSoldByProduct } from '../../orders/repositories/order.repository.js'
-import type { ProductVariant } from '../../products/types/product-variant.types.js'
-import { loadCatalog, type CatalogItem } from '../agent/sales-agent-catalog.js'
+import { loadCatalog } from '../agent/sales-agent-catalog.js'
 import { salesCardCaption } from '../agent/sales-agent.js'
-import { ALL_PRODUCTS, categoryGroups, productsToShow, sellableVariants } from '../lib/browse.js'
+import { ALL_PRODUCTS, categoryGroups, productsToShow } from '../lib/browse.js'
 import { applyChatSrcToUrl } from '../lib/chat-src.js'
-import { bestPhoto } from '../lib/option-photos.js'
+import { productCards, type ShownItem } from '../lib/product-cards.js'
 import {
   asButtonsOrList,
-  buyId,
   categoryId,
   clip,
   menuId,
-  optionsId,
-  priceLabel,
   type ChatCard,
   type OrderTexts,
 } from '../lib/order-buttons.js'
@@ -23,7 +19,6 @@ import { sendProductWithButtons, sendTo, type Chat } from './order-buttons.servi
 import { sendAutoReplyWhatsAppText } from './send-auto-reply-whatsapp.service.js'
 
 const PAGE = 8
-const MAX_CARDS = 10
 const MAX_CATEGORY_ROWS = 10
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024
 
@@ -49,23 +44,9 @@ export function photoWorks(url: string): Promise<boolean> {
   return check
 }
 
-export type ShownItem = { item: CatalogItem; variant: ProductVariant | null }
-
-/** One tap on a product goes as far as it can: to paying when there is nothing to choose, else to its options. */
-function tapId({ item, variant }: ShownItem): string {
-  const id = Number(item.product.id)
-  if (variant) return buyId(id, Number(variant.id))
-  const sellable = sellableVariants(item)
-  if (sellable.length === 0) return buyId(id, null)
-  return sellable.length === 1 ? buyId(id, Number(sellable[0].id)) : optionsId(id)
-}
-
-const priceOf = (chat: Chat, { item, variant }: ShownItem) =>
-  priceLabel(item.product, variant ? [variant] : sellableVariants(item), (amount) => formatMoney(amount, chat.store.currency))
-
 const matchOf = (chat: Chat, { item, variant }: ShownItem) => {
   const home = getStoreHomeUrl(chat.store)
-  const match = toMatch(chat.store.slug, item.product, variant, 100, item.variants, item.category, home)
+  const match = toMatch(chat.store.slug, item.product, variant, 100, item.variants, item.category ?? null, home)
   return { ...match, url: applyChatSrcToUrl(match.url, 'whatsapp', chat.conversation.id) }
 }
 
@@ -77,41 +58,44 @@ export async function sendProductCards(
   chat: Chat,
   shown: ShownItem[],
   message: string,
-  texts: OrderTexts
+  texts: OrderTexts,
+  /** What the customer wrote, to show the colours they ask about. */
+  asked = ''
 ): Promise<ShownItem[]> {
-  const photos = await Promise.all(
-    shown.map(async (row) => {
-      const url = bestPhoto(row.item.product, row.item.variants, row.variant)
-      return url && (await photoWorks(url)) ? url : null
-    })
-  )
-  const usable = shown.flatMap((row, i) => (photos[i] ? [{ row, photo: photos[i] as string }] : [])).slice(0, MAX_CARDS)
+  const all = productCards(shown, asked, (amount) => formatMoney(amount, chat.store.currency))
+  const works = await Promise.all(all.map((card) => (card.photo ? photoWorks(card.photo) : false)))
+  const usable = all.filter((_, i) => works[i])
   if (usable.length < 2) return shown
-  const label = (row: ShownItem) => [row.item.product.name, row.variant?.name].filter(Boolean).join(' — ')
-  const cards: ChatCard[] = usable.map(({ row, photo }) => ({
-    photo,
-    text: `${clip(label(row).replace(/\s+/g, ' '), 120)}\n${priceOf(chat, row)}`,
-    button: { id: tapId(row), title: texts.want },
+  const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
+  const cards: ChatCard[] = usable.map((card) => ({
+    photo: card.photo!,
+    text: clip(`${clip(oneLine(card.title), 80)}\n${card.text}`, 160),
+    button: { id: card.id, title: texts.want },
   }))
   try {
     await sendAutoReplyWhatsAppText({
       ...sendTo(chat),
       message: message.slice(0, 1000),
       cards,
-      shownMany: usable.map(({ row, photo }) => ({
-        productId: Number(row.item.product.id),
-        variantId: row.variant ? Number(row.variant.id) : null,
-        title: label(row),
-        photo,
-      })),
+      shownMany: usable.map(({ productId, variantId, title, photo }) => ({ productId, variantId, title, photo })),
     })
   } catch (err) {
     console.error('[browse] cards failed:', err instanceof Error ? err.message : err)
     return shown
   }
-  const sent = new Set(usable.map(({ row }) => row))
-  return shown.filter((row) => !sent.has(row))
+  const sent = new Set(usable.map((card) => card.from))
+  // Colours without a photo of their own, of products that are in the swipe.
+  const rest = all.filter((card) => !usable.includes(card) && sent.has(card.from))
+  if (rest.length > 0) {
+    const rows = rest.map((card) => ({ id: card.id, title: card.title.split(' — ').pop()!, description: oneLine(card.title) }))
+    await sendAutoReplyWhatsAppText({ ...sendTo(chat), message: texts.alsoIn, list: { ...listOf(rows), button: texts.chooseOptions } })
+  }
+  return shown.filter((_, i) => !sent.has(i))
 }
+
+/** The shop's website, for those who would rather look around and order there. */
+export const siteLine = (chat: Chat, texts: OrderTexts) =>
+  texts.site(applyChatSrcToUrl(getStoreHomeUrl(chat.store), 'whatsapp', chat.conversation.id))
 
 /** Category buttons under a message. False when the shop has nothing to browse, so nothing was sent. */
 export async function sendMenu(chat: Chat, message: string, texts: OrderTexts, page = 0): Promise<boolean> {
@@ -127,7 +111,8 @@ export async function sendMenu(chat: Chat, message: string, texts: OrderTexts, p
   const start = page * size < groups.length ? page * size : 0
   const rows = groups.slice(start, start + size).map((group) => ({ id: categoryId(group.id, 0), title: group.name }))
   if (groups.length > start + size) rows.push({ id: menuId(start / size + 1), title: texts.more })
-  await say(asButtonsOrList(rows, 'category'))
+  const choices = asButtonsOrList(rows, 'category')
+  await say('list' in choices ? { list: { ...choices.list, button: texts.seeProducts } } : choices)
   return true
 }
 
@@ -161,7 +146,7 @@ export async function sendCategory(
   } else {
     const left = await sendProductCards(chat, now, message, texts)
     if (left.length === now.length) {
-      const rows = now.map((row) => ({ id: tapId(row), title: row.item.product.name, description: priceOf(chat, row) }))
+      const rows = productCards(now, '', (amount) => formatMoney(amount, store.currency)).map(({ id, title, text }) => ({ id, title, description: text.split('\n')[0] }))
       await say(message, { list: { ...listOf(rows), button: texts.seeProducts } })
     } else hidden = left.length
   }

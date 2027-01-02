@@ -16,6 +16,7 @@ const UPI = { enabled: true, vpa: 'shop@upi' }
 const COD = { enabled: true, chat_enabled: true }
 const now = () => new Date().toISOString()
 const { orderTexts } = await import('../lib/order-buttons.js')
+const { productCards } = await import('../lib/product-cards.js')
 const { photoOption } = await import('../lib/option-photos.js')
 let person = 0
 let messageId = 1000
@@ -241,6 +242,79 @@ await test('"illa" after a photo request sends the photo again', async () => {
   await say('illa', show('', 'Ayachittundu.'), show(black, 'Onnu koode ayakkunnu.'))
   assert.match(standIn.sent.slice(-2)[0].text, /Onnu koode/)
   assert.equal(sentPhotos().pop(), BLACK)
+})
+
+const COTTON = (colours: string[]) => {
+  standIn.tables.products.push(
+    product(30, 'Loose Trousers', { category_id: 2, base_price: 499, thumbnail_url: 'http://img.test/brown.jpg' }),
+    product(31, 'Cotton Trousers', { category_id: 2, base_price: 469, thumbnail_url: 'http://img.test/beige.jpg' })
+  )
+  standIn.tables.product_variants.push(
+    ...variants(31, ['34', '36'].flatMap((Size) => colours.map((Colour) => ({ Size, Colour })))).map((row) => ({
+      ...row, image_url: `http://img.test/${row.options.Colour.toLowerCase()}.jpg`,
+    }))
+  )
+}
+const photosOfLast = () => standIn.tables.whatsapp_messages.filter((row) => row.raw_payload?.products).pop()?.raw_payload.products.map((row: Row) => row.photo.split('/').pop())
+
+await test('several products: the cards say what each comes in', async () => {
+  reset()
+  COTTON(['Beige', 'Grey'])
+  await say('need pants for this t shirt', show('31,30', 'The beige one suits it.'))
+  assert.match(last().text, /Cotton Trousers · ₹469\nColour: Beige, Grey · Size: 34, 36/)
+  assert.deepEqual(photosOfLast(), ['beige.jpg', 'brown.jpg'])
+})
+
+await test('"any other colours" about several products shows every colour, not the same photos', async () => {
+  reset()
+  COTTON(['Beige', 'Grey'])
+  await say('need pants for this t shirt', show('30,31'))
+  await say('any other colours', show('30,31', 'The cotton one also comes in grey.'))
+  assert.deepEqual(photosOfLast(), ['brown.jpg', 'beige.jpg', 'grey.jpg'])
+  assert.match(last().text, /Cotton Trousers — Grey · ₹469\nSize: 34, 36/)
+})
+
+await test('a colour they name is the one on the card', async () => {
+  reset()
+  COTTON(['Beige', 'Grey'])
+  await say('do you have grey trousers', show('30,31'))
+  assert.deepEqual(photosOfLast(), ['brown.jpg', 'grey.jpg'])
+})
+
+await test('a colour the AI picks leaves the size to the customer', async () => {
+  reset()
+  COTTON(['Beige', 'Grey'])
+  const id = (name: string) => standIn.tables.product_variants.find((row) => row.product_id === 31 && row.name === name)!.id
+  await say('any other colours in this', show(`31:${id('34 / Beige')},31:${id('34 / Grey')}`))
+  assert.ok(last().buttons.every((button) => button.id.startsWith('opt:31:')))
+  await tap(last().buttons[1].id)
+  assert.deepEqual(labels(), ['34', '36'])
+  reset()
+  COTTON(['Beige', 'Grey'])
+  const exact = (name: string) => standIn.tables.product_variants.find((row) => row.product_id === 31 && row.name === name)!.id
+  await say('I take size 36, which colours', show(`31:${exact('36 / Beige')},31:${exact('36 / Grey')}`))
+  assert.ok(last().buttons.every((button) => button.id.startsWith('buy:31:')))
+})
+
+await test('photos they are looking at are not sent again', async () => {
+  reset()
+  COTTON(['Beige'])
+  await say('need pants for this t shirt', show('30,31'))
+  const before = standIn.sent.length
+  await say('only have these pants', show('30,31', 'These are the two.'), show('', 'Yes, these two. The beige suits black.'))
+  assert.equal(standIn.sent.length, before + 1)
+  assert.match(last().text, /^Yes, these two/)
+  // Asking for them again is fine.
+  await say('show the photos again', show('30,31', 'Here.'))
+  assert.deepEqual(photosOfLast(), ['brown.jpg', 'beige.jpg'])
+})
+
+await test('ten cards at most, and every product keeps one', () => {
+  const colours = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, options: { Colour: `Shade ${i}` }, image_url: `p${i}`, is_active: true, price: null, stock_qty: 1 }))
+  const item = (id: number, rows: Row[]) => ({ item: { product: product(id, `P${id}`) as any, variants: rows as any }, variant: null })
+  const cards = productCards([item(1, colours), item(2, []), item(3, [])], 'other colours?', String)
+  assert.equal(cards.length, 10)
+  assert.deepEqual([...new Set(cards.map((card) => card.from))], [0, 1, 2])
 })
 
 await test('language: the spellings they used, and a bare product name', () => {

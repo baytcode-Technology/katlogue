@@ -342,18 +342,24 @@ export async function countSoldByProduct(productIds: number[]): Promise<Map<numb
   return sold
 }
 
-/** Delivery address of the last order placed inside this chat. */
-export async function findLastChatAddress(input: { storeId: number; conversationId: number }): Promise<unknown> {
+/** Where the last order placed inside this chat went, and how it was paid. */
+export async function findLastChatOrder(input: {
+  storeId: number
+  conversationId: number
+}): Promise<{ shippingAddress: unknown; provider: string | null } | null> {
   const { data, error } = await supabaseAdmin
     .from('orders')
-    .select('shipping_address')
+    .select('id, shipping_address')
     .eq('store_id', input.storeId)
     .eq('conversation_id', input.conversationId)
     .eq('source', 'whatsapp')
     .order('created_at', { ascending: false })
     .limit(1)
   if (error) throw new AppError(400, error.message, 'ORDER_LOOKUP_FAILED')
-  return data?.[0]?.shipping_address ?? null
+  const order = data?.[0]
+  if (!order) return null
+  const payment = await supabaseAdmin.from('payments').select('provider').eq('order_id', order.id).limit(1)
+  return { shippingAddress: order.shipping_address, provider: payment.data?.[0]?.provider ?? null }
 }
 
 export async function updateOrder(orderId: number, patch: UpdateOrderInput): Promise<Order> {

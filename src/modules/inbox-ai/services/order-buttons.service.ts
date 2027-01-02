@@ -1,6 +1,6 @@
 import { formatMoney } from '../../../shared/utils/storefront.js'
 import { storefrontShippingAddressSchema } from '../../../shared/validations/shipping-address.validation.js'
-import { findLastChatAddress } from '../../orders/repositories/order.repository.js'
+import { findLastChatOrder } from '../../orders/repositories/order.repository.js'
 import { parseStoredPaymentConfig } from '../../payments/lib/payment-config.js'
 import { variantSellingPrice } from '../../products/lib/variant-price.js'
 import { findVariantsByProductIds } from '../../products/repositories/product-variant.repository.js'
@@ -21,6 +21,7 @@ import { applyChatSrcToUrl } from '../lib/chat-src.js'
 import { bestPhoto, photoOfVariant, photoOption, valueOf } from '../lib/option-photos.js'
 import {
   ADDRESS_BUTTONS,
+  CHANGE,
   asButtonsOrList,
   buyId,
   clip,
@@ -52,19 +53,23 @@ import { orderDetails, sendCodSummary, sendPaymentRequest } from './whatsapp-cha
 
 /** Name, address, city, district, state and PIN. */
 const ADDRESS_FIELDS = 6
+const NEW_ADDRESS_BUTTON = ADDRESS_BUTTONS[1]
 /** WhatsApp takes ten swipe cards, and ten rows in a list. */
 const MAX_CARDS = 10
 
 export type Chat = { store: Store; conversation: WhatsAppConversation }
 
-/** The address of this chat's last order. Only orders placed in this same chat count. */
-export async function lastChatAddress(chat: {
-  storeId: number
-  conversationId: number
-}): Promise<PendingCheckoutAddress | null> {
-  const parsed = storefrontShippingAddressSchema.safeParse(await findLastChatAddress(chat))
-  return parsed.success ? (parsed.data as PendingCheckoutAddress) : null
+type LastOrder = { address: PendingCheckoutAddress; cod: boolean }
+
+/** This chat's last order. Only orders placed in this same chat count. */
+async function lastChatOrder(chat: { storeId: number; conversationId: number }): Promise<LastOrder | null> {
+  const last = await findLastChatOrder(chat)
+  const parsed = storefrontShippingAddressSchema.safeParse(last?.shippingAddress)
+  return parsed.success ? { address: parsed.data as PendingCheckoutAddress, cod: last?.provider === 'manual' } : null
 }
+
+export const lastChatAddress = async (chat: { storeId: number; conversationId: number }) =>
+  (await lastChatOrder(chat))?.address ?? null
 
 export const addressLine = (address: PendingCheckoutAddress) =>
   [address.name, address.address, address.city, address.district, address.state, address.postcode]
@@ -109,7 +114,8 @@ export async function sendOptionPhotos(
   product: Product,
   variants: ProductVariant[],
   message: string,
-  texts: OrderTexts
+  texts: OrderTexts,
+  footer = ''
 ): Promise<boolean> {
   const choice = nextOptionChoice(product, sellableOf(product, variants), (amount) => formatMoney(amount, chat.store.currency), undefined, {
     all: variants,
@@ -121,7 +127,7 @@ export async function sendOptionPhotos(
   try {
     await sendAutoReplyWhatsAppText({
       ...sendTo(chat),
-      message: [message, `${product.name}\n${texts.swipePick(choice.what)}`].filter(Boolean).join('\n\n').slice(0, 1000),
+      message: [message, `${product.name}\n${texts.swipePick(choice.what)}`, footer].filter(Boolean).join('\n\n').slice(0, 1000),
       cards: cards.map((row) => ({
         photo: row.photo!,
         text: clip(`${clip(row.title, 60)}\n${row.description}`, 160),
@@ -298,8 +304,9 @@ async function goOn(
 
   if (!method) {
     const question = picked ? `${texts.good} ${texts.pay}` : texts.pay
-    const message = [codRefused ? limit : '', details(false), question].filter(Boolean).join('\n\n')
-    const buttons = paymentButtons(chatPayments(config, total))
+    const addressKnown = missing.length === 0
+    const message = [codRefused ? limit : '', details(addressKnown), question].filter(Boolean).join('\n\n')
+    const buttons = [...paymentButtons(chatPayments(config, total)), ...(addressKnown ? [NEW_ADDRESS_BUTTON] : [])]
     return picked?.photo ? sendPhotoOrText(chat, { ...picked, message, buttons }) : say(message, buttons)
   }
   if (picked?.photo) await sendPhotoOrText(chat, { ...picked, message: details(false) })
@@ -309,14 +316,15 @@ async function goOn(
     return last ? say(`${texts.sameAddress}\n\n${addressLine(last)}`, ADDRESS_BUTTONS) : say(texts.address)
   }
   const request = { store, conversationId: conversation.id, to: conversation.customer_wa_number, total, details: details(true) }
-  if (ready.confirm_id) return sendCodSummary({ ...request, confirmId: ready.confirm_id })
+  if (ready.confirm_id) return sendCodSummary({ ...request, confirmId: ready.confirm_id, note: picked ? texts.good : undefined })
   return sendPaymentRequest(request)
 }
 
 /** One tap moves the order one step. Price, stock and payment settings are checked again every time. */
 export async function handleOrderTap(chat: Chat & { button: string }): Promise<void> {
+  const change = chat.button === CHANGE
   const tap = parseOrderTap(chat.button)
-  if (!tap) return
+  if (!tap && !change) return
   const { store, conversation } = chat
   const scope = { storeId: store.id, conversationId: conversation.id }
   const history = await fetchRecentConversationHistory({ channel: 'whatsapp', ...scope })
@@ -329,6 +337,7 @@ export async function handleOrderTap(chat: Chat & { button: string }): Promise<v
   const classic = saved?.status === 'choosing' || saved?.status === 'need_variant'
   const open = saved && !classic && !isCheckoutExpired(saved) ? saved : null
 
+  if (!tap) return open ? sendChangeButtons(chat, open, texts) : say(texts.closed)
   if (tap.kind === 'menu') {
     if (!(await sendMenu(chat, texts.browse, texts, tap.page))) await say(texts.gone)
     return
@@ -384,6 +393,17 @@ export async function handleOrderTap(chat: Chat & { button: string }): Promise<v
       ? list.map((row) => (row === others[0] ? { ...item, quantity: Math.min(row.quantity, Math.max(1, left)) } : row))
       : [...list, item]
   if (items.length > MAX_CHECKOUT_ITEMS) return say(texts.tooMany)
+  // Someone who ordered here before gets the same address, and cash on delivery if they chose it then, to confirm in one tap.
+  const price = variantSellingPrice(product.base_price, chosen) * item.quantity
+  const now = chatPayments(parseStoredPaymentConfig(store.payment_config), price)
+  const last = open
+    ? null
+    : await lastChatOrder(scope).catch((err) => {
+        console.error('[order-buttons] last order unknown:', err instanceof Error ? err.message : err)
+        return null
+      })
+  const again = last && now.cod && (last.cod || now.upi) ? last : null
+  const pay = open ? open.pay : again?.cod ? 'cod' : undefined
   const [first, ...more] = items
   const photo = bestPhoto(product, variants, chosen)
   const shown = { productId: tap.productId, variantId: tap.variantId, title: product.name }
@@ -393,14 +413,30 @@ export async function handleOrderTap(chat: Chat & { button: string }): Promise<v
       status: 'need_address',
       ...first,
       ...(more.length > 0 ? { more_items: more } : {}),
-      address: open?.address ?? null,
-      ...(open?.pay ? { pay: open.pay } : {}),
+      address: open?.address ?? again?.address ?? null,
+      ...(pay ? { pay } : {}),
       created_at: new Date().toISOString(),
     },
     open,
     texts,
     { shown, photo: photo && !photosSeen(history).has(photo) ? photo : null }
   )
+}
+
+/** Change, under the summary: the usual changes as buttons, and typing for the rest. */
+async function sendChangeButtons(chat: Chat, open: PendingCheckout, texts: OrderTexts): Promise<void> {
+  const items = checkoutItems(open)
+  const found = items.length === 1 ? await loadProduct(chat.store, items[0].product_id) : null
+  const pays = chatPayments(parseStoredPaymentConfig(chat.store.payment_config))
+  await sendAutoReplyWhatsAppText({
+    ...sendTo(chat),
+    message: texts.change,
+    buttons: [
+      ...(found && found.sellable.length > 1 ? [{ id: optionsId(items[0].product_id), title: texts.otherOptions }] : []),
+      NEW_ADDRESS_BUTTON,
+      ...(pays.upi ? paymentButtons({ upi: true, cod: false }) : []),
+    ],
+  })
 }
 
 function withoutSummary({ confirm_id: _id, confirm_total: _total, ...rest }: PendingCheckout): PendingCheckout {

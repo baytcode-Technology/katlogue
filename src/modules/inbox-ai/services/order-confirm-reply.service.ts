@@ -50,7 +50,10 @@ export function formatOrderConfirmFulfillment(order: Order): string {
         : ''
     return table ? `We'll prepare it for table ${table}.` : "We'll prepare it for dine-in."
   }
-  return "We'll update you once it ships."
+  // The day the shop's own delivery settings gave this order.
+  const by = /^\d{4}-\d{2}-\d{2}/.test(order.promised_by ?? '') ? new Date(`${order.promised_by!.slice(0, 10)}T00:00:00Z`) : null
+  const date = by && !Number.isNaN(by.getTime()) ? by.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' }) : ''
+  return `${date ? `Expected delivery by ${date}. ` : ''}We'll update you once it ships.`
 }
 
 export function buildOrderConfirmFacts(

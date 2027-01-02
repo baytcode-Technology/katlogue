@@ -41,7 +41,8 @@ import type {
 import { orderIntent, paymentFacts } from './inbox-agent-tools.js'
 import { searchItems, searchWords, type CatalogItem } from './sales-agent-catalog.js'
 import { factProblems, hasEnglishSentence, plainMessage, wordingProblems } from './sales-agent-check.js'
-import { ALL_PRODUCTS, categoryGroups } from '../lib/browse.js'
+import { productCards } from '../lib/product-cards.js'
+import { ALL_PRODUCTS, categoryGroups, productsToShow } from '../lib/browse.js'
 import { photoOfVariant, photoOption, photoShows, photosFor } from '../lib/option-photos.js'
 import { chatPayments, sameItems, settleCheckout } from '../lib/settle-checkout.js'
 import { buildSalesAgentPrompt, voiceNoteRules } from './sales-agent-prompt.js'
@@ -260,6 +261,13 @@ const REPLY: LlmToolDefinition = {
 
 const MAX_SWIPE_CARDS = 10
 
+/** "Too expensive", "vila kooduthal", "kurakkumo", "last price". */
+const PRICE_HIGH =
+  /\b(?:expensive|costly|too (?:high|much)|(?:price|rate) (?:is )?(?:too )?high|discount|last price|best price|cheaper|reduce|kooduthal|koodutha?l\w*|kura(?:k+|y)\w*|kurach\w* (?:kura\w*|tharu\w*)|mehnga|kam kar\w*)\b|വില കൂടുതൽ|കുറയ്ക്ക|കുറക്ക|महंगा/i
+
+/** They want the shop's website, whatever the language. */
+const WEBSITE_ASK = /\b(?:web ?site|web ?page|online (?:store|shop)|site link|shop link)\w*|വെബ്സൈറ്റ്|वेबसाइट/i
+
 /** "photo kaanikku", "pic please", "image ayakk". */
 const PHOTO_ASK = /\b(?:photos?|phot+os?|fotos?|images?|pics?|pictures?)(?:inte|um|o)?\b|ഫോട്ടോ|ചിത്രം|फोटो|போட்டோ/i
 /** Nothing but "no" or "not there". */
@@ -433,6 +441,13 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   let whichQuestioned = false
   const lastSaid = history.map((line) => line.role).lastIndexOf('customer')
   const justShown = new Set(history.slice(lastSaid + 1).flatMap((line) => [...(line.shown ? [line.shown] : []), ...(line.shownMany ?? [])].map((row) => row.productId)))
+  /** Photos in the shop's last turn, which the customer is looking at now. */
+  const onScreen = new Set(
+    history.slice(lastSaid + 1).flatMap((line) => [line.shown, ...(line.shownMany ?? [])]).flatMap((shown) => (shown?.photo ? [shown.photo] : []))
+  )
+  let repeatQuestioned = false
+  let linkQuestioned = false
+  let cheaperQuestioned = false
   /** Cards of the last shop turn that had any. */
   const lastCards = new Set<string>()
   for (const line of [...history].reverse()) {
@@ -934,6 +949,43 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     return group ? { category: group.id } : { error: `browse is "categories" or one of: ${groups.map((row) => row.name).join(', ')}.` }
   }
 
+  const lowestPrice = (item: CatalogItem): number | null => {
+    const open = item.variants.filter((variant) => sellable(item, variant))
+    if (item.variants.length > 0) {
+      return open.length > 0 ? Math.min(...open.map((variant) => variantSellingPrice(item.product.base_price, variant))) : null
+    }
+    return sellable(item, null) ? item.product.base_price : null
+  }
+
+  /** The best one in the same category that costs less than everything they were last shown. */
+  function cheaperThanShown(): CatalogItem | null {
+    const shown = [...lastCards].flatMap((card) => byId.get(Number(card.split(':')[0])) ?? [])
+    const prices = shown.flatMap((item) => lowestPrice(item) ?? [])
+    const kinds = new Set(shown.map((item) => item.category).filter(Boolean))
+    if (prices.length === 0) return null
+    const limit = Math.min(...prices)
+    return (
+      catalog
+        .filter((item) => kinds.has(item.category) && (lowestPrice(item) ?? Infinity) < limit)
+        .sort((a, b) => lowestPrice(b)! - lowestPrice(a)!)[0] ?? null
+    )
+  }
+
+  /** True when every photo this reply would send is already on their screen. */
+  function repeatsCards(cards: CatalogMatch[], browse: SalesAgentResult['browse'] | { error: string }): boolean {
+    const inCategory =
+      browse && 'category' in browse && browse.category
+        ? productsToShow(catalog, browse.category, new Map()).map((item) => ({ item, variant: null }))
+        : []
+    const shown = [
+      ...inCategory,
+      ...cards.map((card) => ({ item: { product: card.product, variants: card.activeVariants ?? [] }, variant: card.variant })),
+    ]
+    // One product alone comes with the buttons to choose from, which is the next step and no repeat.
+    if (shown.length === 0 || (shown.length === 1 && !shown[0].variant)) return false
+    return productCards(shown, customerText, String).every((card) => card.photo && onScreen.has(card.photo))
+  }
+
   function acceptReply(rawMessage: string, rawCards: string, language = '', rawBrowse = ''): unknown {
     const message = plainMessage(rawMessage)
     if (!message) return { error: 'The message is empty.' }
@@ -975,6 +1027,27 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       photoQuestioned = true
       problems.push(
         'They seem to ask for a photo and you attached no card. If they want to see a product, attach the card of the exact option they mean, also when it was sent before or an order is open. If not, send the same reply again.'
+      )
+    }
+    const cheaper = cards.length === 0 && !browse && !cheaperQuestioned && PRICE_HIGH.test(customerText) ? cheaperThanShown() : null
+    if (cheaper) {
+      cheaperQuestioned = true
+      problems.push(
+        `They find the price high, and ${cheaper.product.name} (productId ${Number(cheaper.product.id)}) is a cheaper one of the same kind. Attach its card and offer it kindly. If they did not mean the price, send the same reply.`
+      )
+    }
+    const missingLink = WEBSITE_ASK.test(customerText) && !message.includes(homeUrl.replace(/^https?:\/\//, '')) && cards.length === 0
+    if (missingLink && !linkQuestioned) {
+      linkQuestioned = true
+      problems.push(`They ask about the website and your message has no link. Give it: ${homeUrl}. If they meant something else, send the same reply.`)
+    }
+    if (/\bsize (?:chart|guide)\b/i.test(message) && !/\bsize (?:chart|guide)\b/i.test([shopFacts, store.description, store.ai_system_prompt, ...facts].join('\n'))) {
+      problems.push('No size chart is known here. Ask which size they usually wear instead.')
+    }
+    if (buttonsOn && !repeatQuestioned && !wantsPhoto && !checkout && !newVoice && repeatsCards(cards, browse)) {
+      repeatQuestioned = true
+      problems.push(
+        'They are looking at exactly these photos now, so sending them again helps nobody. Answer in words, with no cards and no browse: say honestly if this is all there is, recommend the one that suits them best with a short reason, and offer the next step, such as its sizes. Attach cards only for something they have not seen. If they asked to see these again, send the same reply.'
       )
     }
     if (!wordingChecked) {

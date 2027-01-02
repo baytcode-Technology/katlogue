@@ -41,7 +41,7 @@ import type {
 import { orderIntent, paymentFacts } from './inbox-agent-tools.js'
 import { searchItems, searchWords, type CatalogItem } from './sales-agent-catalog.js'
 import { factProblems, hasEnglishSentence, plainMessage, wordingProblems } from './sales-agent-check.js'
-import { productCards } from '../lib/product-cards.js'
+import { asksForOptions, productCards } from '../lib/product-cards.js'
 import { ALL_PRODUCTS, categoryGroups, productsToShow } from '../lib/browse.js'
 import { photoOfVariant, photoOption, photoShows, photosFor } from '../lib/option-photos.js'
 import { chatPayments, sameItems, settleCheckout } from '../lib/settle-checkout.js'
@@ -261,6 +261,9 @@ const REPLY: LlmToolDefinition = {
 
 const MAX_SWIPE_CARDS = 10
 
+/** "any other shirt", "only these?", "vere undo", "ithu mathre ullo". */
+const MORE_ASK = /\b(?:other|others|another|more|else|different)\b|\bonly (?:have |got )?(?:this|these)\b|\bvere\b|\bmathra?m?e?\b|\baur\b|വേറെ|മാത്ര|और/i
+
 /** "Too expensive", "vila kooduthal", "kurakkumo", "last price". */
 const PRICE_HIGH =
   /\b(?:expensive|costly|too (?:high|much)|(?:price|rate) (?:is )?(?:too )?high|discount|last price|best price|cheaper|reduce|kooduthal|koodutha?l\w*|kura(?:k+|y)\w*|kurach\w* (?:kura\w*|tharu\w*)|mehnga|kam kar\w*)\b|വില കൂടുതൽ|കുറയ്ക്ക|കുറക്ക|महंगा/i
@@ -448,6 +451,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   let repeatQuestioned = false
   let linkQuestioned = false
   let cheaperQuestioned = false
+  let moreQuestioned = false
   /** Cards of the last shop turn that had any. */
   const lastCards = new Set<string>()
   for (const line of [...history].reverse()) {
@@ -705,7 +709,9 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         ...describeCheckout(ready),
         next: sameSummary
           ? 'Saved. The order summary they already have is still right. Nothing is ordered until they tap Confirm order under it.'
-          : 'The order summary with a Confirm order button is sent automatically after your message. Ask them to check it and tap the button.',
+          : buttonsOn
+            ? 'The order summary with its Confirm order button is put under your message, in the same message. Write one short warm line, such as thanks for the address, and answer anything they asked. Do not mention the summary or the button.'
+            : 'The order summary with a Confirm order button is sent automatically after your message. Ask them to check it and tap the button.',
       }
     }
     const alreadyAsked = before?.status === 'awaiting_proof' && sameItems(before, ready) && checkoutTotal(before) === total
@@ -957,6 +963,15 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     return sellable(item, null) ? item.product.base_price : null
   }
 
+  /** In stock, of the same category as what they were last shown, and not sent to them in this visit. */
+  function unseenOfKind(): CatalogItem[] {
+    const idOf = (item: CatalogItem) => Number(item.product.id)
+    const last = new Set([...lastCards].map((card) => Number(card.split(':')[0])))
+    const kinds = new Set(catalog.filter((item) => last.has(idOf(item))).map((item) => item.category).filter(Boolean))
+    const seen = new Set(history.flatMap((line) => [line.shown, ...(line.shownMany ?? [])]).flatMap((shown) => (shown ? [shown.productId] : [])))
+    return catalog.filter((item) => kinds.has(item.category) && !seen.has(idOf(item)) && lowestPrice(item) != null)
+  }
+
   /** The best one in the same category that costs less than everything they were last shown. */
   function cheaperThanShown(): CatalogItem | null {
     const shown = [...lastCards].flatMap((card) => byId.get(Number(card.split(':')[0])) ?? [])
@@ -1029,6 +1044,18 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         'They seem to ask for a photo and you attached no card. If they want to see a product, attach the card of the exact option they mean, also when it was sent before or an order is open. If not, send the same reply again.'
       )
     }
+    const more = browse || moreQuestioned ? [] : unseenOfKind()
+    if (
+      more.length > 0 &&
+      !cards.some((card) => more.some((item) => item.product.id === card.product.id)) &&
+      ((MORE_ASK.test(customerText) && !asksForOptions(customerText, null)) || (cards.length > 1 && repeatsCards(cards, browse)))
+    ) {
+      moreQuestioned = true
+      repeatQuestioned = true
+      problems.push(
+        `There are more of the same kind in stock that they have not seen: ${more.slice(0, MAX_SWIPE_CARDS).map((item) => `${item.product.name} (productId ${Number(item.product.id)})`).join(', ')}. Never say you have shown everything. Attach these now. If they asked for something else, send the same reply.`
+      )
+    }
     const cheaper = cards.length === 0 && !browse && !cheaperQuestioned && PRICE_HIGH.test(customerText) ? cheaperThanShown() : null
     if (cheaper) {
       cheaperQuestioned = true
@@ -1047,7 +1074,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     if (buttonsOn && !repeatQuestioned && !wantsPhoto && !checkout && !newVoice && repeatsCards(cards, browse)) {
       repeatQuestioned = true
       problems.push(
-        'They are looking at exactly these photos now, so sending them again helps nobody. Answer in words, with no cards and no browse: say honestly if this is all there is, recommend the one that suits them best with a short reason, and offer the next step, such as its sizes. Attach cards only for something they have not seen. If they asked to see these again, send the same reply.'
+        'They are looking at exactly these photos now, so sending them again helps nobody. Answer in words, with no cards and no browse: say honestly if this is all there is, recommend the one that suits them best with a real reason, such as its price, its colour or what they asked for (never just that it has options), and offer the next step, such as its sizes. Attach cards only for something they have not seen. If they asked to see these again, send the same reply.'
       )
     }
     if (!wordingChecked) {

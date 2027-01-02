@@ -23,11 +23,32 @@ export async function loadCatalog(storeId: number): Promise<CatalogItem[]> {
   const live = products.filter((product) => product.is_active !== false)
   const variants = await findVariantsByProductIds(live.map((product) => product.id))
   const names = new Map(categories.map((row) => [Number(row.id), row.name.trim()]))
-  return live.map((product) => ({
-    product,
-    variants: (variants.get(product.id) ?? []).filter((variant) => variant.is_active),
-    category: product.category_id != null ? names.get(Number(product.category_id)) ?? null : null,
-  }))
+  const inUse = new Set(live.map((product) => Number(product.category_id)))
+  const open = categories.filter((row) => row.is_active !== false).map((row) => ({ id: Number(row.id), name: row.name.trim(), used: inUse.has(Number(row.id)) }))
+  return live.map((product) => {
+    const own = product.category_id != null ? names.get(Number(product.category_id)) ?? null : null
+    const guess = own ? null : categoryFromName(product.name, open)
+    return {
+      product: guess ? { ...product, category_id: guess.id } : product,
+      variants: (variants.get(product.id) ?? []).filter((variant) => variant.is_active),
+      category: own ?? guess?.name ?? null,
+    }
+  })
+}
+
+/**
+ * The category an uncategorised product belongs to by its name, so "Striped Casual Shirt" is not missing
+ * from Shirt. Categories with products come first, then the word nearest the end, which names the thing itself.
+ */
+export function categoryFromName<T extends { name: string; used: boolean }>(productName: string, categories: T[]): T | null {
+  const words = searchWords(productName)
+  const hits = categories.flatMap((category) => {
+    const wanted = searchWords(category.name)
+    const at = wanted.map((word) => words.lastIndexOf(word))
+    return wanted.length > 0 && at.every((index) => index >= 0) ? [{ category, at: Math.max(...at), size: wanted.length }] : []
+  })
+  hits.sort((a, b) => Number(b.category.used) - Number(a.category.used) || b.at - a.at || b.size - a.size)
+  return hits[0]?.category ?? null
 }
 
 function singular(word: string): string {

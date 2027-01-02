@@ -185,7 +185,7 @@ await test('who paid by UPI last time still chooses, with the address filled in'
   standIn.tables.orders = [{ id: 1, store_id: 1, conversation_id: 5, source: 'whatsapp', shipping_address: ADDRESS, created_at: now() }]
   standIn.tables.payments = [{ id: 1, order_id: 1, provider: 'upi_manual' }]
   await tap('buy:1:')
-  assert.match(last().text, /House 1, Kochi[\s\S]*How would you like to pay/)
+  assert.match(last().text, /^Good choice! How would you like to pay\?[\s\S]*House 1, Kochi/)
   assert.deepEqual(labels(), ['Pay by UPI', 'Cash on delivery', 'New address'])
   await tap('Pay by UPI')
   assert.match(last().text, /shop@upi/)
@@ -324,6 +324,18 @@ await test('old payment and address buttons, and a changed price', async () => {
   open().created_at = new Date(Date.now() - 5 * 3600_000).toISOString()
   await tap('pay:cod')
   assert.match(last().text, /no longer open/)
+})
+
+await test('after the address: one message with a thank you and the summary', async () => {
+  for (const [pay, wanted] of [['pay:cod', /^Thank you Asha!\n\nPlease check your order:\nLamp/], ['pay:upi', /^Thank you Asha!\n\nLamp × 1[\s\S]*shop@upi/]] as const) {
+    reset()
+    await tap('buy:1:')
+    await tap(pay)
+    const before = standIn.sent.length
+    await say('Asha, House 1, Kochi, Ernakulam, Kerala 682001', SAVE, show('', 'Thank you Asha!'))
+    assert.equal(standIn.sent.length, before + 1)
+    assert.match(last().text, wanted)
+  }
 })
 
 await test('above the cash limit: only UPI is offered, or the website', async () => {

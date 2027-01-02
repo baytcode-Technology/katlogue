@@ -592,6 +592,8 @@ async function processWithSalesAgent(
     return
   }
 
+  const noticeScope = { channel: input.channel, storeId: input.storeId, conversationId: input.conversationId }
+  let noticeMarked = false
   const outcome = await replyWithSalesAgent({
     store,
     channel: input.channel,
@@ -602,9 +604,16 @@ async function processWithSalesAgent(
     beforeSend: async () => {
       if (!(await startSending(chatOf(input)))) return false
       if (welcome) await sendWelcome(input, store, conversation)
-      else await sendDisclosureOnce(input, store, conversation)
+      else if (input.channel === 'whatsapp' && orderButtonsOn(store.id)) {
+        // Part of the first answer, not a message of its own.
+        noticeMarked = !conversation.ai_disclosure_sent && (await tryMarkAiDisclosureSent(noticeScope))
+        return noticeMarked ? AI_NOTICE : true
+      } else await sendDisclosureOnce(input, store, conversation)
       return true
     },
+  }).catch(async (err) => {
+    if (noticeMarked && err instanceof ReplyNotSentError) await unmarkAiDisclosureSent(noticeScope)
+    throw err
   })
   console.info('[sales-agent] store=%d conversation=%d %s', input.storeId, input.conversationId, outcome)
 

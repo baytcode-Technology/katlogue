@@ -12,7 +12,7 @@ import {
   clearWhatsAppPendingCheckout,
 } from '../repositories/conversation-ai.repository.js'
 import { collectOrders } from './build-order-reply.service.js'
-import type { CatalogMatch } from './catalog-search.service.js'
+import { getStoreHomeUrl, type CatalogMatch } from './catalog-search.service.js'
 import { bestPhoto } from '../lib/option-photos.js'
 import {
   fetchRecentConversationHistory,
@@ -21,8 +21,8 @@ import {
   type InboxAiChannel,
   photosSeen,
 } from './conversation-history.service.js'
-import { ADDRESS_BUTTONS, orderButtonsOn, orderTexts, parseOrderTap, paymentButtons, type ChatButton } from '../lib/order-buttons.js'
-import { sendCategory, sendMenu, sendProductCards } from './browse-buttons.service.js'
+import { ADDRESS_BUTTONS, CHANGE, orderButtonsOn, orderTexts, parseOrderTap, paymentButtons, type ChatButton } from '../lib/order-buttons.js'
+import { sendCategory, sendMenu, sendProductCards, siteLine } from './browse-buttons.service.js'
 import { addressLine, lastChatAddress, sendOptionPhotos, sendPhotoOrText, sendProductWithButtons } from './order-buttons.service.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 import { attachRepliedMessages, findChatLine } from './replied-message.service.js'
@@ -64,12 +64,15 @@ export function rememberPaymentPhoto(messageId: number): void {
 }
 
 /** "Photo" is our own placeholder; the model must know nobody typed it. */
-export function withMediaNote(line: ConversationHistoryLine): ConversationHistoryLine {
+export function withMediaNote(line: ConversationHistoryLine, buttons = false): ConversationHistoryLine {
   if (line.id != null && checkedPaymentPhotos.has(line.id)) {
     return { ...line, settled: true, text: '[sent a payment screenshot; it was checked, see the next shop message]' }
   }
   if (line.button && parseOrderTap(line.button)) {
     return { ...line, settled: true, text: `[tapped the button "${line.text}"; it was handled, see the next shop message]` }
+  }
+  if (line.button === CHANGE && buttons) {
+    return { ...line, settled: true, text: '[tapped Change under the order summary; buttons for what to change were sent]' }
   }
   if (line.button) {
     return isConfirmTap(line.button)
@@ -140,7 +143,7 @@ async function writeAndSend(
 
   const loaded = (
     await fetchRecentConversationHistory({ channel, ...scope, limit: HISTORY_FETCH_LIMIT })
-  ).map(withMediaNote)
+  ).map((line) => withMediaNote(line, orderButtonsOn(store.id)))
   const lines = await attachRepliedMessages(filterSessionHistory(loaded), loaded, async (metaId) => {
     const found = await findChatLine({ channel, ...scope }, metaId)
     return found && withMediaNote(found)
@@ -245,6 +248,11 @@ async function writeAndSend(
     const justPicked = (card: CatalogMatch) =>
       result.cardButtons && !withButtons && result.picked.some((row) => row.product.id === card.product.id && row.variant?.id === card.variant?.id)
     let cards = result.cards.filter((card) => !justPicked(card))
+    // Once per visit, with the first things they see: some would rather look and buy on the website.
+    const host = getStoreHomeUrl(store).replace(/^https?:\/\//, '')
+    const linkGiven = history.some((line) => line.role === 'store' && line.text.includes(host)) || result.message?.includes(host)
+    const site = withButtons && !linkGiven && (browse || cards.length > 0) ? siteLine(chat, texts) : ''
+    const opening = [result.message, site].filter(Boolean).join('\n\n')
     let said = false
     // They named the exact option: let them see it before they pay, unless they already have.
     const seen = photosSeen(history)
@@ -257,19 +265,19 @@ async function writeAndSend(
       : undefined
     if (result.message && browse) {
       if (browse.category) {
-        await sendCategory(chat, browse.category, 0, texts, result.message)
+        await sendCategory(chat, browse.category, 0, texts, opening)
         said = true
-      } else said = await sendMenu(chat, result.message, texts)
+      } else said = await sendMenu(chat, opening, texts)
     } else if (result.message && withButtons && cards.length > 1) {
       const rows = cards.map((card) => ({
         item: { product: card.product, variants: card.activeVariants ?? [], category: card.categoryName ?? null },
         variant: card.variant,
       }))
-      const left = await sendProductCards(chat, rows, result.message, texts)
+      const left = await sendProductCards(chat, rows, opening, texts, newMessages.map((line) => line.text).join('\n'))
       said = left.length < rows.length
       cards = cards.filter((_, i) => left.includes(rows[i]))
     } else if (result.message && withButtons && cards.length === 1 && !cards[0].variant && !(cards[0].product.customer_photo_count ?? 0)) {
-      said = await sendOptionPhotos(chat, cards[0].product, cards[0].activeVariants ?? [], result.message, texts)
+      said = await sendOptionPhotos(chat, cards[0].product, cards[0].activeVariants ?? [], result.message, texts, site)
       if (said) cards = []
     } else if (result.message && unseen && ask?.kind === 'payment') {
       await sendPhotoOrText(chat, { ...unseen, message: result.message, buttons: paymentButtons(ask) })

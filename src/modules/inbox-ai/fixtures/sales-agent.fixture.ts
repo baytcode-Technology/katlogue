@@ -653,7 +653,7 @@ await test('"ok" after an order is not read together with the payment photo or a
     { id: 703, role: 'store', text: 'Order DEC26-46 is in.' },
     { id: 704, role: 'customer', text: 'Reacted 👍', media: 'reaction' },
     { id: 705, role: 'customer', text: 'Ok' },
-  ] as ConversationHistoryLine[]).map(withMediaNote)
+  ] as ConversationHistoryLine[]).map((line) => withMediaNote(line))
   const { fresh, history } = splitNewMessages(chat, 700)
   assert.deepEqual(fresh.map((row) => row.text), ['Ok'])
   assert.match(history[1].text, /payment screenshot; it was checked/)

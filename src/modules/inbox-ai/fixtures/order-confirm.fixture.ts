@@ -61,6 +61,9 @@ const pickupOrder = {
   shipping_address: {},
 } as Order
 assert.equal(formatOrderConfirmFulfillment(pickupOrder), "We'll keep it ready for pickup.")
+const shipped = { ...pickupOrder, fulfillment_type: null, shipping_method: null } as Order
+assert.equal(formatOrderConfirmFulfillment({ ...shipped, promised_by: '2027-01-07' }), "Expected delivery by 7 January. We'll update you once it ships.")
+assert.equal(formatOrderConfirmFulfillment({ ...shipped, promised_by: null }), "We'll update you once it ships.")
 
 const filled = fillOrderConfirmReply(DEFAULT_ORDER_CONFIRM_REPLY, {
   orderNumber: 'JAN26-5',

@@ -50,8 +50,8 @@ import {
   getStoreHomeUrl,
 } from './catalog-search.service.js'
 import { AI_NOTICE, buildWelcomeMessage } from '../lib/welcome-message.js'
-import { orderButtonsOn, orderTexts, parseOrderTap } from '../lib/order-buttons.js'
-import { sendMenu } from './browse-buttons.service.js'
+import { CHANGE, orderButtonsOn, orderTexts, parseOrderTap } from '../lib/order-buttons.js'
+import { sendMenu, siteLine } from './browse-buttons.service.js'
 import { handleOrderTap } from './order-buttons.service.js'
 import { cannedGreetingText, classifyBareHello, isOnlyHello } from './greeting-reply.js'
 import { shouldSkipAutomatedInbound, storeAlreadyGreeted } from './skip-automated-inbound.js'
@@ -672,7 +672,11 @@ async function sendWelcome(
   const message = buildWelcomeMessage(store, { channel: input.channel, aiNotice })
   try {
     if (menu && aiIsOn(store) && orderButtonsOn(store.id) && 'customer_wa_number' in conversation) {
-      if (await sendMenu({ store, conversation }, message, orderTexts([input.textBody]))) return
+      const chat = { store, conversation }
+      const texts = orderTexts([input.textBody])
+      // The shop's own words may leave the website out.
+      const host = getStoreHomeUrl(store).replace(/^https?:\/\//, '')
+      if (await sendMenu(chat, message.includes(host) ? message : `${message}\n\n${siteLine(chat, texts)}`, texts)) return
     }
     if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
       await sendAutoReplyWhatsAppText({ ...scope, customerWaNumber: conversation.customer_wa_number, message })
@@ -917,7 +921,7 @@ const confirmTap = (input: HandleInboundInboxAiInput) =>
 /** A tap that moves an order on: a product, an option, how to pay, or the address. */
 function orderTap(input: HandleInboundInboxAiInput): string | null {
   const id = input.media?.type === 'interactive' ? input.media.mediaId ?? '' : ''
-  return parseOrderTap(id) ? id : null
+  return parseOrderTap(id) || (id === CHANGE && orderButtonsOn(input.storeId)) ? id : null
 }
 
 const isPossibleProof = (input: HandleInboundInboxAiInput) =>

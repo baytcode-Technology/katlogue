@@ -2,6 +2,7 @@ import * as instagramChatRepository from '../../instagram/repositories/instagram
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
 import type { InstagramMessage } from '../../instagram/types/instagram-chat.types.js'
 import type { WhatsAppMessage } from '../../whatsapp/types/whatsapp-chat.types.js'
+import { parseOrderTap } from '../lib/order-buttons.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 
 /** Enough of this visit to still see the last product card after a few size replies. */
@@ -72,13 +73,20 @@ export function toHistoryLine(m: WhatsAppMessage | InstagramMessage): Conversati
   if (role === 'store' && !('raw_payload' in m && isAutoReplyPayload(m.raw_payload))) {
     line.staff = true
   }
+  const shownMany = role === 'store' && 'raw_payload' in m ? shownManyFromPayload(m.raw_payload) : []
+  if (shownMany.length > 0) line.shownMany = shownMany
   return shown ? { ...line, shown } : line
 }
 
-/** Id of the button under our order summary that this message is a tap on. */
+/** Id of the order button or list row of ours that this message is a tap on. */
 export function tappedOrderButton(raw: unknown): string | null {
-  const id = (raw as { interactive?: { button_reply?: { id?: unknown } } } | null)?.interactive?.button_reply?.id
-  return typeof id === 'string' && id.startsWith('cod_') ? id : null
+  const payload = raw as {
+    // A tap on a swipe card arrives like this.
+    button?: { payload?: unknown }
+    interactive?: { button_reply?: { id?: unknown }; list_reply?: { id?: unknown } }
+  } | null
+  const id = payload?.interactive?.button_reply?.id ?? payload?.interactive?.list_reply?.id ?? payload?.button?.payload
+  return typeof id === 'string' && (id.startsWith('cod_') || parseOrderTap(id)) ? id : null
 }
 
 /** Set by WhatsApp (context.id) and Instagram (message.reply_to.mid) when a customer replies to a message. */
@@ -90,6 +98,12 @@ function selectedMessageId(raw: unknown): string | null {
 
 function isAutoReplyPayload(raw: unknown): boolean {
   return Boolean(raw) && typeof raw === 'object' && (raw as { source?: unknown }).source === 'inbox_ai'
+}
+
+function shownManyFromPayload(raw: unknown): NonNullable<ConversationHistoryLine['shownMany']> {
+  const { source, products } = (raw ?? {}) as { source?: unknown; products?: unknown }
+  if (source !== 'inbox_ai' || !Array.isArray(products)) return []
+  return products.flatMap((row) => shownFromPayload({ source, ...row, productTitle: row?.title }) ?? [])
 }
 
 function shownFromPayload(raw: unknown): ConversationHistoryLine['shown'] {

@@ -1,6 +1,7 @@
 /** Stand-ins for the database, Meta and the chat model. Import before any app code. */
 import assert from 'node:assert/strict'
 import axios from 'axios'
+import sharp from 'sharp'
 
 process.env.SUPABASE_URL = 'http://127.0.0.1:9'
 process.env.PAYMENT_ENCRYPTION_KEY = 'test-only-key'
@@ -14,7 +15,7 @@ export const standIn = {
   /** Makes one kind of database call fail. */
   fail: (() => false) as (method: string, table: string) => boolean,
   /** What the customer received. */
-  sent: [] as Array<{ text: string; buttons: Array<{ id: string; title: string }> }>,
+  sent: [] as Array<{ text: string; buttons: Array<{ id: string; title: string }>; kind?: 'photo' | 'list' | 'cards' }>,
   /** Makes Meta refuse the next messages. */
   refuse: 0,
   /** Answers the chat model's calls. Without it, no test may call the model. */
@@ -90,7 +91,18 @@ globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}
   return rows[0] ? reply(rows[0]) : reply({ code: 'PGRST116', message: 'no rows', details: '0 rows' }, 406)
 }) as typeof fetch
 
+const photo = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'red' } }).jpeg().toBuffer()
 axios.defaults.adapter = async (config) => {
+  if (config.method === 'head') {
+    const type = /\.webp/.test(String(config.url)) ? 'image/webp' : 'image/jpeg'
+    return { data: '', status: 200, statusText: 'OK', headers: { 'content-type': type, 'content-length': '1000' }, config }
+  }
+  if (config.url === 'http://img.test/a.jpg') {
+    return { data: photo, status: 200, statusText: 'OK', headers: {}, config }
+  }
+  if (/graph\.facebook\.com.*\/media$/.test(String(config.url))) {
+    return { data: { id: `media${nextId++}` }, status: 200, statusText: 'OK', headers: {}, config }
+  }
   assert.match(String(config.url), /graph\.(facebook|instagram)\.com.*\/messages$/)
   const body = JSON.parse(String(config.data))
   if (standIn.refuse > 0 && body.status !== 'read') {
@@ -103,11 +115,39 @@ axios.defaults.adapter = async (config) => {
     standIn.sent.push({ text: body.message.text, buttons: [] })
     return { data: { message_id: `ig.${nextId++}` }, status: 200, statusText: 'OK', headers: {}, config }
   }
-  if (body.type === 'interactive' || body.type === 'text') {
-    const buttons = (body.interactive?.action.buttons ?? []).map((item: any) => item.reply)
-    for (const button of buttons) assert.ok(button.title.length <= 20 && button.id.length <= 256)
-    if (buttons.length) assert.ok(body.interactive.body.text.length <= 1024)
-    standIn.sent.push({ text: body.text?.body ?? body.interactive.body.text, buttons })
+  const { interactive } = body
+  if (interactive?.type === 'carousel') {
+    const { cards } = interactive.action
+    assert.ok(cards.length >= 2 && cards.length <= 10 && interactive.body.text.length <= 1024 && !interactive.header)
+    cards.forEach((card: any, index: number) => {
+      assert.equal(card.card_index, index)
+      assert.match(card.header.image.link, /\.jpg$/)
+      assert.ok(card.body.text.length <= 160 && card.body.text.split('\n').length <= 3)
+      assert.equal(card.action.buttons.length, 1)
+      assert.ok(card.action.buttons[0].quick_reply.title.length <= 20)
+    })
+    standIn.sent.push({
+      text: [interactive.body.text, ...cards.map((card: any) => card.body.text.replace('\n', ' · '))].join('\n'),
+      buttons: cards.map((card: any) => card.action.buttons[0].quick_reply),
+      kind: 'cards',
+    })
+  } else if (interactive) {
+    const rows = interactive.action.sections?.flatMap((section: any) => section.rows)
+    const buttons = rows ?? interactive.action.buttons.map((item: any) => item.reply)
+    assert.ok(interactive.body.text.length <= 1024 && buttons.length > 0)
+    assert.ok(buttons.length <= (rows ? 10 : 3), 'too many choices')
+    assert.equal(new Set(buttons.map((item: any) => item.id)).size, buttons.length, 'ids must differ')
+    for (const item of buttons) {
+      assert.ok(item.title.length > 0 && item.title.length <= (rows ? 24 : 20) && item.id.length <= 200, item.title)
+      assert.ok((item.description ?? '').length <= 72)
+    }
+    if (rows) assert.ok(interactive.action.button.length <= 20 && !interactive.header)
+    else assert.equal(new Set(buttons.map((item: any) => item.title)).size, buttons.length, 'labels must differ')
+    standIn.sent.push({ text: interactive.body.text, buttons, kind: rows ? 'list' : interactive.header ? 'photo' : undefined })
+  } else if (body.type === 'image') {
+    standIn.sent.push({ text: body.image.caption ?? '', buttons: [], kind: 'photo' })
+  } else if (body.type === 'text') {
+    standIn.sent.push({ text: body.text.body, buttons: [] })
   }
   return { data: { messages: [{ id: `wamid.${nextId++}` }] }, status: 200, statusText: 'OK', headers: {}, config }
 }

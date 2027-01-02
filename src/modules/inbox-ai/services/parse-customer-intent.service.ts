@@ -115,6 +115,8 @@ export type ConversationHistoryLine = {
   staff?: boolean
   /** Product card this store message carried (inbox AI only). */
   shown?: { productId: number; variantId: number | null; title: string } | null
+  /** Products sent together as cards to swipe. */
+  shownMany?: { productId: number; variantId: number | null; title: string }[]
 }
 
 export type ParseCustomerIntentOptions = {

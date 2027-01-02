@@ -9,6 +9,8 @@ import {
   sendTextMessage,
 } from '../../whatsapp/services/whatsapp.service.js'
 
+import type { ChatButton, ChatCard, ChatList } from '../lib/order-buttons.js'
+
 export type InboxAiShownProduct = {
   productId: number
   variantId: number | null
@@ -21,7 +23,11 @@ export async function sendAutoReplyWhatsAppText(input: {
   customerWaNumber: string
   message: string
   shown?: InboxAiShownProduct | null
-  buttons?: Array<{ id: string; title: string }>
+  buttons?: ChatButton[]
+  list?: ChatList
+  cards?: ChatCard[]
+  /** The products on the cards. */
+  shownMany?: InboxAiShownProduct[]
 }): Promise<void> {
   const store = await storeRepository.findStoreById(input.storeId)
   if (!store || !isWhatsAppReadyForStore(store)) return
@@ -36,6 +42,8 @@ export async function sendAutoReplyWhatsAppText(input: {
     message,
     credentials,
     buttons: input.buttons,
+    list: input.list,
+    cards: input.cards,
   })
 
   await recordOutboundWhatsAppMessage({
@@ -44,9 +52,13 @@ export async function sendAutoReplyWhatsAppText(input: {
     customerWaNumber,
     metaMessageId: metaResult.metaMessageId,
     type: 'text',
-    textBody: message,
+    // Staff see what was on the cards, and the AI knows it in later messages.
+    textBody: [message, ...(input.cards ?? []).map((card) => `• ${card.text.replace('\n', ' · ')}`)].join('\n'),
     preview: message,
-    rawPayload: inboxAiPayload(metaResult.raw, input.shown),
+    rawPayload: {
+      ...inboxAiPayload(metaResult.raw, input.shown),
+      ...(input.shownMany ? { products: input.shownMany } : {}),
+    },
     duplicate: 'reload',
   })
 }
@@ -58,6 +70,7 @@ export async function sendAutoReplyWhatsAppImage(input: {
   imageUrl: string
   caption?: string
   shown?: InboxAiShownProduct | null
+  buttons?: ChatButton[]
 }): Promise<void> {
   const store = await storeRepository.findStoreById(input.storeId)
   if (!store || !isWhatsAppReadyForStore(store)) return
@@ -82,6 +95,7 @@ export async function sendAutoReplyWhatsAppImage(input: {
     type: 'image',
     mediaId: uploaded.mediaId,
     caption: input.caption,
+    buttons: input.buttons,
     credentials,
   })
 

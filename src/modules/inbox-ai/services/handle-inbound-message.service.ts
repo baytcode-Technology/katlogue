@@ -50,6 +50,9 @@ import {
   getStoreHomeUrl,
 } from './catalog-search.service.js'
 import { AI_NOTICE, buildWelcomeMessage } from '../lib/welcome-message.js'
+import { orderButtonsOn, orderTexts, parseOrderTap } from '../lib/order-buttons.js'
+import { sendMenu } from './browse-buttons.service.js'
+import { handleOrderTap } from './order-buttons.service.js'
 import { cannedGreetingText, classifyBareHello, isOnlyHello } from './greeting-reply.js'
 import { shouldSkipAutomatedInbound, storeAlreadyGreeted } from './skip-automated-inbound.js'
 import {
@@ -164,7 +167,8 @@ async function loadReplyContext(input: HandleInboundInboxAiInput): Promise<Reply
     )
   }
 
-  if (!checkInboxAiRateLimit(input.storeId, input.customerKey)) return null
+  // Taps cost no AI, so they do not use up the customer's AI replies.
+  if (!checkInboxAiRateLimit(input.storeId, `${orderTap(input) ? 'tap:' : ''}${input.customerKey}`)) return null
 
   return { store, conversation: activeConversation }
 }
@@ -218,6 +222,15 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
       conversationId: input.conversationId,
       button: input.media?.mediaId as string,
     })
+    return
+  }
+
+  const tap = orderTap(input)
+  if (tap) {
+    const context = await loadReplyContext(input)
+    if (!context || !aiIsOn(context.store) || !('customer_wa_number' in context.conversation)) return
+    if (!(await startSending(chatOf(input)))) return
+    await handleOrderTap({ store: context.store, conversation: context.conversation, button: tap })
     return
   }
 
@@ -575,7 +588,7 @@ async function processWithSalesAgent(
   }
 
   if (welcome === 'only') {
-    if (await startSending(chatOf(input))) await sendWelcome(input, store, conversation)
+    if (await startSending(chatOf(input))) await sendWelcome(input, store, conversation, true)
     return
   }
 
@@ -649,13 +662,18 @@ async function welcomeFor(
 async function sendWelcome(
   input: HandleInboundInboxAiInput,
   store: Store,
-  conversation: WhatsAppConversation | InstagramConversation
+  conversation: WhatsAppConversation | InstagramConversation,
+  /** They only said hello, so show what the shop sells. */
+  menu = false
 ): Promise<void> {
   const scope = { channel: input.channel, storeId: input.storeId, conversationId: input.conversationId }
   const aiNotice =
     aiIsOn(store) && !conversation.ai_disclosure_sent && (await tryMarkAiDisclosureSent(scope))
   const message = buildWelcomeMessage(store, { channel: input.channel, aiNotice })
   try {
+    if (menu && aiIsOn(store) && orderButtonsOn(store.id) && 'customer_wa_number' in conversation) {
+      if (await sendMenu({ store, conversation }, message, orderTexts([input.textBody]))) return
+    }
     if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
       await sendAutoReplyWhatsAppText({ ...scope, customerWaNumber: conversation.customer_wa_number, message })
     } else if ('customer_ig_id' in conversation) {
@@ -896,6 +914,12 @@ const chatKey = (input: HandleInboundInboxAiInput) =>
 const confirmTap = (input: HandleInboundInboxAiInput) =>
   input.media?.type === 'interactive' && isConfirmTap(input.media.mediaId ?? '')
 
+/** A tap that moves an order on: a product, an option, how to pay, or the address. */
+function orderTap(input: HandleInboundInboxAiInput): string | null {
+  const id = input.media?.type === 'interactive' ? input.media.mediaId ?? '' : ''
+  return parseOrderTap(id) ? id : null
+}
+
 const isPossibleProof = (input: HandleInboundInboxAiInput) =>
   input.media?.type === 'image' && Boolean(input.media.mediaId)
 
@@ -951,7 +975,7 @@ async function runReply(input: HandleInboundInboxAiInput, retry = false): Promis
   try {
     const late = input.receivedAt != null && Date.now() - Date.parse(input.receivedAt) > LATE_MS
     if (late) await alertStaff(input)
-    else if (!retry || confirmTap(input) || !(await shopWroteAfter(input, true))) await processInbound(input)
+    else if (!retry || confirmTap(input) || orderTap(input) || !(await shopWroteAfter(input, true))) await processInbound(input)
     await markAnswered(chat)
   } catch (err) {
     console.error('[inbox-ai] reply failed', err)
@@ -992,12 +1016,12 @@ export async function handleInboundInboxAi(input: HandleInboundInboxAiInput): Pr
   if (await remember(input)) scheduleReply(input)
 }
 
-/** A tap on one of our order buttons. Confirm is handled at once; Change is answered like a message. */
+/** A tap on one of our order buttons. Code handles it at once; only Change is answered like a message. */
 export async function handleOrderButton(input: HandleInboundInboxAiInput & { button: string }): Promise<void> {
   const { button, ...rest } = input
   const tap = { ...rest, media: { type: 'interactive', mediaId: button } }
   if (!(await remember(tap))) return
-  if (confirmTap(tap)) void runInChatOrder(chatKey(tap), () => runReply(tap))
+  if (confirmTap(tap) || orderTap(tap)) void runInChatOrder(chatKey(tap), () => runReply(tap))
   else scheduleReply(tap)
 }
 

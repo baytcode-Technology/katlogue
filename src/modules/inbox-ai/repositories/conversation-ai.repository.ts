@@ -78,6 +78,24 @@ export function isAiPaused(aiPausedUntil: string | null | undefined): boolean {
   return new Date(aiPausedUntil).getTime() > Date.now()
 }
 
+/** True once the shop has sent anything in this chat, by hand, by AI or from the phone app. */
+export async function hasShopMessage(input: {
+  channel: InboxChannel
+  storeId: number
+  conversationId: number
+}): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from(input.channel === 'whatsapp' ? 'whatsapp_messages' : 'instagram_messages')
+    .select('id')
+    .eq('store_id', input.storeId)
+    .eq('conversation_id', input.conversationId)
+    .eq('direction', 'outbound')
+    .limit(1)
+
+  if (error) throw new AppError(400, error.message, 'CONVERSATION_MESSAGES_LOOKUP_FAILED')
+  return (data ?? []).length > 0
+}
+
 export async function tryMarkAiDisclosureSent(input: {
   channel: InboxChannel
   storeId: number
@@ -206,11 +224,13 @@ export async function changeWhatsAppPendingCheckout(input: {
   return Boolean(data)
 }
 
-/** Moves awaiting_proof to creating. A second photo updates zero rows. */
+/** Moves the checkout to creating. A second photo, or a second tap on Confirm, updates zero rows. */
 export async function claimWhatsAppPendingCheckout(input: {
   storeId: number
   conversationId: number
   checkout: PendingCheckout
+  /** For cash on delivery: the summary that was confirmed. */
+  confirmId?: string
 }): Promise<boolean> {
   const { data, error } = await supabaseAdmin
     .from('whatsapp_conversations')
@@ -220,7 +240,12 @@ export async function claimWhatsAppPendingCheckout(input: {
     })
     .eq('store_id', input.storeId)
     .eq('id', input.conversationId)
-    .filter('pending_checkout->>status', 'eq', 'awaiting_proof')
+    .filter(
+      input.confirmId ? 'pending_checkout->>confirm_id' : 'pending_checkout->>status',
+      'eq',
+      input.confirmId ?? 'awaiting_proof'
+    )
+    .filter('pending_checkout->>status', 'neq', 'creating')
     .select('id')
     .maybeSingle()
 

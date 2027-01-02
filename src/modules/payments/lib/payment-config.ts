@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import { decryptPaymentSecret, encryptPaymentSecret, maskSecret } from '../../../shared/lib/payment-encryption.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import type {
+  CodSettings,
   MerchantPaymentConfigView,
   PublicPaymentMethods,
   RazorpayMode,
@@ -14,6 +15,21 @@ export const DEFAULT_STORED_PAYMENT_CONFIG: StoredPaymentConfig = {
   cod: { enabled: true },
   razorpay: { enabled: false, mode: 'test' },
   upi: { enabled: false },
+}
+
+function codSettings(stored: StoredPaymentConfig): CodSettings {
+  const max = Number(stored.cod?.chat_max_amount)
+  return {
+    enabled: stored.cod?.enabled ?? true,
+    chat_enabled: stored.cod?.chat_enabled === true,
+    chat_max_amount: Number.isFinite(max) && max > 0 ? max : null,
+  }
+}
+
+/** Whether an order of this total can be booked inside WhatsApp with cash on delivery. */
+export function chatCodAllowed(stored: StoredPaymentConfig, total = 0): boolean {
+  const cod = codSettings(stored)
+  return cod.enabled && cod.chat_enabled && (cod.chat_max_amount === null || total <= cod.chat_max_amount)
 }
 
 function razorpayMode(stored: StoredPaymentConfig): RazorpayMode {
@@ -71,7 +87,7 @@ export function parseStoredPaymentConfig(raw: unknown): StoredPaymentConfig {
   }
   const src = raw as StoredPaymentConfig
   return {
-    cod: { enabled: src.cod?.enabled ?? true },
+    cod: codSettings(src),
     razorpay: {
       enabled: src.razorpay?.enabled ?? false,
       key_id: src.razorpay?.key_id,
@@ -103,7 +119,7 @@ export function toMerchantPaymentConfigView(
   const testPassed = isRazorpayVerifiedForMode(stored)
 
   return {
-    cod: { enabled: stored.cod?.enabled ?? true },
+    cod: codSettings(stored),
     razorpay: {
       enabled: stored.razorpay?.enabled ?? false,
       key_id: stored.razorpay?.key_id ?? null,

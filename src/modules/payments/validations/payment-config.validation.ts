@@ -8,7 +8,13 @@ const vpaSchema = z
   .regex(/^[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+$/, 'Invalid UPI ID format')
 
 export const updatePaymentConfigSchema = z.object({
-  cod: z.object({ enabled: z.boolean() }).optional(),
+  cod: z
+    .object({
+      enabled: z.boolean().optional(),
+      chat_enabled: z.boolean().optional(),
+      chat_max_amount: z.number().positive().max(10_000_000).nullable().optional(),
+    })
+    .optional(),
   razorpay: z
     .object({
       enabled: z.boolean().optional(),

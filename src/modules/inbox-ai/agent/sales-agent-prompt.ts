@@ -13,6 +13,42 @@ The customer spoke these and a machine wrote them down, so words can be misheard
   }`
 }
 
+/** How an order in the chat is paid. UPI alone unless the shop also takes cash on delivery here. */
+function payingRules(cod: 'only' | 'with_upi' | null | undefined) {
+  if (!cod) {
+    return {
+      complete:
+        '- When the address is complete the payment request is sent automatically right after your message. Just say so in one short line.',
+      again: 'If they ask for the QR or payment details again, use send_payment_details.',
+      methods:
+        '- Orders in this chat are paid by UPI only, even if the shop has cash on delivery or cards. For those, tell them to order on the website and attach the product card for its link. If they then agree to pay by UPI, take the order here with start_checkout.',
+      placing:
+        '- You cannot confirm a payment or place an order yourself. That happens when the payment screenshot is checked.',
+    }
+  }
+  const tap =
+    'an order summary with a Confirm order button is sent automatically right after your message. Ask them in one short line to check it and tap the button'
+  const notPlaced =
+    'A cash on delivery order is placed only when they tap Confirm order. If they write "yes", "ok" or "confirm" instead, ask them kindly to tap that button under the summary.'
+  if (cod === 'only') {
+    return {
+      complete: `- When the address is complete, ${tap}.`,
+      again: 'If they want the summary or its button again, use send_payment_details.',
+      methods:
+        '- Orders in this chat are cash on delivery (COD) only, even if the shop has cards. To pay another way, tell them to order on the website and attach the product card for its link.',
+      placing: `- You cannot place an order yourself. ${notPlaced}`,
+    }
+  }
+  return {
+    complete: `- They can pay now by UPI or choose cash on delivery (COD). If they have not said which, ask it together with the address. Never choose for them. Save what they say with choose_payment.
+- When the address and the choice are complete: for UPI the payment request is sent automatically right after your message, so just say so in one short line. For cash on delivery, ${tap}.`,
+    again: 'If they ask for the QR, the payment details, or the summary and its button again, use send_payment_details.',
+    methods:
+      '- Cards are not taken in this chat. For a card, tell them to order on the website and attach the product card for its link.',
+    placing: `- You cannot confirm a payment or place an order yourself. A UPI order is placed when the payment screenshot is checked. ${notPlaced}`,
+  }
+}
+
 export function buildSalesAgentPrompt(input: {
   storeName: string
   homeUrl: string
@@ -21,7 +57,9 @@ export function buildSalesAgentPrompt(input: {
   ownerNotes?: string | null
   shopFacts: string
   chatCheckout: boolean
+  chatCod?: 'only' | 'with_upi' | null
 }): string {
+  const paying = payingRules(input.chatCod)
   const notes = input.ownerNotes?.trim()
   return `You are the salesperson of "${input.storeName}", replying to customers on WhatsApp or Instagram.
 
@@ -70,10 +108,10 @@ ${
 - "Yes" or "book it" accepts what you last offered, along with anything they already said they want. If you just said their choice is not available, or showed several, ask which one they want instead of picking for them.
 - start_checkout and save_address tell you what is still needed. Ask for all of it together, in one message, and nothing else.
 - Save every address detail the customer gives, in any order or format, across messages. If they give only a place name and no house or street, that is their full address; do not ask for a street again. A village or town is not a district: use the real district it belongs to if you are certain, otherwise ask. You may fill in the state the same way. Never guess a name, street or PIN.
-- When the address is complete the payment request is sent automatically right after your message. Just say so in one short line.
-- During checkout the customer can still ask anything, change the items, add more, or stop. Answer them first. Change the items with start_checkout; the address is kept. If they do not want it any more, use cancel_checkout, not connect_helpline. If they ask for the QR or payment details again, use send_payment_details.
-- Orders in this chat are paid by UPI only, even if the shop has cash on delivery or cards. For those, tell them to order on the website and attach the product card for its link.
-- You cannot confirm a payment or place an order yourself. That happens when the payment screenshot is checked.`
+${paying.complete}
+- During checkout the customer can still ask anything, change the items, add more, or stop. Answer them first. Change the items with start_checkout; the address is kept. If they do not want it any more, use cancel_checkout, not connect_helpline. ${paying.again}
+${paying.methods}
+${paying.placing}`
       : `- Customers order on the website. Send the card of the exact variant and tell them to order from its link.
 - You cannot place an order or take a payment in this chat.`
   }

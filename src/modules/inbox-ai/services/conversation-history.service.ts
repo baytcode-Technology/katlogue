@@ -60,6 +60,8 @@ export function toHistoryLine(m: WhatsAppMessage | InstagramMessage): Conversati
   if (replyToId) line.replyToId = replyToId
   if (role === 'customer' && 'type' in m && m.type !== 'text') {
     line.media = String(m.type)
+    const button = tappedOrderButton(m.raw_payload)
+    if (button) line.button = button
     if ('media_id' in m && m.media_id) line.mediaId = m.media_id
     const heard = (m.raw_payload as { voice_text?: unknown } | null)?.voice_text
     if (m.type === 'audio' && typeof heard === 'string' && heard.trim()) {
@@ -71,6 +73,12 @@ export function toHistoryLine(m: WhatsAppMessage | InstagramMessage): Conversati
     line.staff = true
   }
   return shown ? { ...line, shown } : line
+}
+
+/** Id of the button under our order summary that this message is a tap on. */
+export function tappedOrderButton(raw: unknown): string | null {
+  const id = (raw as { interactive?: { button_reply?: { id?: unknown } } } | null)?.interactive?.button_reply?.id
+  return typeof id === 'string' && id.startsWith('cod_') ? id : null
 }
 
 /** Set by WhatsApp (context.id) and Instagram (message.reply_to.mid) when a customer replies to a message. */

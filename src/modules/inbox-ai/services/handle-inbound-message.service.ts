@@ -17,6 +17,7 @@ import { salesAgentEnabled } from '../agent/sales-agent.js'
 import { checkInboxAiRateLimit } from '../rate-limit.js'
 import {
   clearAiPauseForConversation,
+  hasShopMessage,
   isAiPaused,
   markStaffWaiting,
   markStaffWarned,
@@ -27,7 +28,7 @@ import {
   notifyInstagramChat,
   notifyWhatsAppChat,
 } from '../../notifications/services/send-store-notification.service.js'
-import { ReplyNotSentError } from '../../../shared/errors/send-error.js'
+import { ReplyNotSentError, SendError } from '../../../shared/errors/send-error.js'
 import { parsePendingCheckout } from '../pending-checkout.js'
 import { startSending, type WaitingChat, type WaitingReply } from '../repositories/waiting-reply.repository.js'
 import {
@@ -48,7 +49,8 @@ import {
   getStoreCatalogSummary,
   getStoreHomeUrl,
 } from './catalog-search.service.js'
-import { cannedGreetingText, classifyBareHello } from './greeting-reply.js'
+import { AI_NOTICE, buildWelcomeMessage } from '../lib/welcome-message.js'
+import { cannedGreetingText, classifyBareHello, isOnlyHello } from './greeting-reply.js'
 import { shouldSkipAutomatedInbound, storeAlreadyGreeted } from './skip-automated-inbound.js'
 import {
   fetchRecentConversationHistory,
@@ -61,11 +63,14 @@ import {
   sendAutoReplyWhatsAppText,
 } from './send-auto-reply-whatsapp.service.js'
 import {
+  confirmCodOrder,
   handleWhatsAppCheckoutImage,
   handleWhatsAppCheckoutText,
   startWhatsAppBookCheckout,
+  isConfirmTap,
 } from './whatsapp-chat-checkout.service.js'
 import {
+  isStorefrontOrderConfirmMessage,
   markStorefrontOrderConfirmSent,
   replyToStorefrontOrderConfirm,
 } from './storefront-order-confirm.service.js'
@@ -109,15 +114,19 @@ function emitInboxAiTyping(input: HandleInboundInboxAiInput, typing: boolean): v
   })
 }
 
-function repliesAutomatically(store: Store): boolean {
-  if (!hasPremiumAccess(store)) return false
-  const aiOn = hasAiAccess(store) && store.ai_auto_reply_enabled === true
-  return aiOn || store.preset_replies_enabled === true
+const aiIsOn = (store: Store) => hasAiAccess(store) && store.ai_auto_reply_enabled === true
+
+/** The shop answers questions by itself. A welcome message alone answers nothing. */
+function answersQuestions(store: Store): boolean {
+  return hasPremiumAccess(store) && (aiIsOn(store) || store.preset_replies_enabled === true)
 }
+
+const welcomesCustomers = (store: Store) =>
+  hasPremiumAccess(store) && store.welcome_message_enabled === true
 
 async function loadReplyContext(input: HandleInboundInboxAiInput): Promise<ReplyContext | null> {
   const store = await storeRepository.findStoreById(input.storeId)
-  if (!store || !repliesAutomatically(store)) return null
+  if (!store || !(answersQuestions(store) || welcomesCustomers(store))) return null
 
   const conversation =
     input.channel === 'whatsapp'
@@ -202,11 +211,24 @@ async function resolveLatestInboundText(
 }
 
 async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
+  if (confirmTap(input)) {
+    if (!(await startSending(chatOf(input)))) return
+    await confirmCodOrder({
+      storeId: input.storeId,
+      conversationId: input.conversationId,
+      button: input.media?.mediaId as string,
+    })
+    return
+  }
+
   const text = input.textBody.trim()
   if (!text) return
 
   const replyContext = await loadReplyContext(input)
   if (!replyContext) return
+
+  const welcome = await welcomeFor(input, replyContext, text)
+  if (!welcome && !answersQuestions(replyContext.store)) return
 
   emitInboxAiTyping(input, true)
   const stopTypingRefresh = scheduleWhatsAppTypingRefresh(input, replyContext.store)
@@ -215,7 +237,7 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
     const { store, conversation } = replyContext
 
     if (salesAgentEnabled() && hasAiAccess(store) && store.ai_auto_reply_enabled === true) {
-      await processWithSalesAgent(input, store, conversation, text)
+      await processWithSalesAgent(input, store, conversation, text, welcome)
       return
     }
     if (input.media) return
@@ -231,7 +253,11 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
 
     const aiOn = hasAiAccess(store) && store.ai_auto_reply_enabled === true
 
-    if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
+    if (
+      input.channel === 'whatsapp' &&
+      'customer_wa_number' in conversation &&
+      answersQuestions(store)
+    ) {
       if (aiOn) {
         const handled = await handleWhatsAppCheckoutText({
           store,
@@ -263,6 +289,11 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
         }
         return
       }
+    }
+
+    if (welcome) {
+      await sendWelcome(input, store, conversation)
+      if (welcome === 'only') return
     }
 
     if (!aiOn) {
@@ -397,7 +428,7 @@ async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
       })
 
       if (didMark) {
-        const disclosureText = `You're chatting with ${store.name ?? 'us'}. Some replies may be generated by AI.`
+        const disclosureText = `You're chatting with ${store.name ?? 'us'}. ${AI_NOTICE}`
 
         if (input.channel === 'whatsapp') {
           const waConversation = conversation as WhatsAppConversation
@@ -524,7 +555,8 @@ async function processWithSalesAgent(
   input: HandleInboundInboxAiInput,
   store: Store,
   conversation: WhatsAppConversation | InstagramConversation,
-  text: string
+  text: string,
+  welcome: Welcome
 ): Promise<void> {
   if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
     const confirm = await replyToStorefrontOrderConfirm({ store, conversation, text })
@@ -542,15 +574,22 @@ async function processWithSalesAgent(
     return
   }
 
+  if (welcome === 'only') {
+    if (await startSending(chatOf(input))) await sendWelcome(input, store, conversation)
+    return
+  }
+
   const outcome = await replyWithSalesAgent({
     store,
     channel: input.channel,
     conversation,
     messageId: input.messageId,
     text,
+    welcomed: welcome !== null,
     beforeSend: async () => {
       if (!(await startSending(chatOf(input)))) return false
-      await sendDisclosureOnce(input, store, conversation)
+      if (welcome) await sendWelcome(input, store, conversation)
+      else await sendDisclosureOnce(input, store, conversation)
       return true
     },
   })
@@ -582,6 +621,54 @@ async function handToStaff(
   await notifyOwnerWaiting(store, conversation, input)
 }
 
+/** `only` when the customer just said hello, so the welcome is the whole answer. */
+type Welcome = 'first' | 'only' | null
+
+/** The welcome goes out once: with the first answer in a chat where the shop has sent nothing yet. */
+async function welcomeFor(
+  input: HandleInboundInboxAiInput,
+  { store }: ReplyContext,
+  text: string
+): Promise<Welcome> {
+  if (!welcomesCustomers(store)) return null
+  // Their own order from the website gets its confirmation, and another bot gets nothing.
+  if (isStorefrontOrderConfirmMessage(text) || shouldSkipAutomatedInbound(text)) return null
+  try {
+    const scope = { channel: input.channel, storeId: input.storeId, conversationId: input.conversationId }
+    if (await hasShopMessage(scope)) return null
+    if (input.media || !isOnlyHello(text)) return 'first'
+    const lines = await fetchRecentConversationHistory(scope)
+    return lines.every((line) => !line.media && isOnlyHello(line.text)) ? 'only' : 'first'
+  } catch (err) {
+    console.error('[inbox-ai] welcome check failed', err)
+    return null
+  }
+}
+
+/** The shop's own first message. With AI on it also carries the notice about AI replies. */
+async function sendWelcome(
+  input: HandleInboundInboxAiInput,
+  store: Store,
+  conversation: WhatsAppConversation | InstagramConversation
+): Promise<void> {
+  const scope = { channel: input.channel, storeId: input.storeId, conversationId: input.conversationId }
+  const aiNotice =
+    aiIsOn(store) && !conversation.ai_disclosure_sent && (await tryMarkAiDisclosureSent(scope))
+  const message = buildWelcomeMessage(store, { channel: input.channel, aiNotice })
+  try {
+    if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
+      await sendAutoReplyWhatsAppText({ ...scope, customerWaNumber: conversation.customer_wa_number, message })
+    } else if ('customer_ig_id' in conversation) {
+      await sendAutoReplyInstagramText({ ...scope, customerIgId: conversation.customer_ig_id, message })
+    }
+  } catch (err) {
+    if (aiNotice) await unmarkAiDisclosureSent(scope)
+    // Nothing has reached the customer yet, so the whole answer can be tried again.
+    if (err instanceof SendError && err.notSent) throw new ReplyNotSentError(err.message)
+    throw err
+  }
+}
+
 /** Tells the customer once per chat that replies may come from AI. */
 async function sendDisclosureOnce(
   input: HandleInboundInboxAiInput,
@@ -595,7 +682,7 @@ async function sendDisclosureOnce(
     conversationId: input.conversationId,
   })
   if (!didMark) return
-  const message = `You're chatting with ${store.name ?? 'us'}. Some replies may be generated by AI.`
+  const message = `You're chatting with ${store.name ?? 'us'}. ${AI_NOTICE}`
   try {
     if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
       await sendAutoReplyWhatsAppText({
@@ -656,7 +743,7 @@ async function deliverPlainText(
       conversationId: input.conversationId,
     })
     if (didMark) {
-      const disclosureText = `You're chatting with ${store.name ?? 'us'}. Some replies may be generated by AI.`
+      const disclosureText = `You're chatting with ${store.name ?? 'us'}. ${AI_NOTICE}`
       if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
         await sendAutoReplyWhatsAppText({
           storeId: input.storeId,
@@ -805,6 +892,10 @@ function chatOf(input: HandleInboundInboxAiInput): WaitingChat {
 const chatKey = (input: HandleInboundInboxAiInput) =>
   `${input.channel}:${input.storeId}:${input.conversationId}`
 
+/** A tap on Confirm order. Code answers it, also while staff have taken over the chat. */
+const confirmTap = (input: HandleInboundInboxAiInput) =>
+  input.media?.type === 'interactive' && isConfirmTap(input.media.mediaId ?? '')
+
 const isPossibleProof = (input: HandleInboundInboxAiInput) =>
   input.media?.type === 'image' && Boolean(input.media.mediaId)
 
@@ -842,7 +933,7 @@ async function remember(input: HandleInboundInboxAiInput): Promise<boolean> {
 async function alertStaff(input: HandleInboundInboxAiInput): Promise<void> {
   try {
     const store = await storeRepository.findStoreById(input.storeId)
-    if (!store || !repliesAutomatically(store)) return
+    if (!store || !answersQuestions(store)) return
     const scope = { storeId: input.storeId, conversationId: input.conversationId }
     const conversation =
       input.channel === 'whatsapp'
@@ -860,7 +951,7 @@ async function runReply(input: HandleInboundInboxAiInput, retry = false): Promis
   try {
     const late = input.receivedAt != null && Date.now() - Date.parse(input.receivedAt) > LATE_MS
     if (late) await alertStaff(input)
-    else if (!retry || !(await shopWroteAfter(input, true))) await processInbound(input)
+    else if (!retry || confirmTap(input) || !(await shopWroteAfter(input, true))) await processInbound(input)
     await markAnswered(chat)
   } catch (err) {
     console.error('[inbox-ai] reply failed', err)
@@ -899,6 +990,15 @@ function scheduleReply(input: HandleInboundInboxAiInput): void {
 /** Resolves once the message is stored as waiting. The reply itself follows on its own. */
 export async function handleInboundInboxAi(input: HandleInboundInboxAiInput): Promise<void> {
   if (await remember(input)) scheduleReply(input)
+}
+
+/** A tap on one of our order buttons. Confirm is handled at once; Change is answered like a message. */
+export async function handleOrderButton(input: HandleInboundInboxAiInput & { button: string }): Promise<void> {
+  const { button, ...rest } = input
+  const tap = { ...rest, media: { type: 'interactive', mediaId: button } }
+  if (!(await remember(tap))) return
+  if (confirmTap(tap)) void runInChatOrder(chatKey(tap), () => runReply(tap))
+  else scheduleReply(tap)
 }
 
 /** Photos during payment are payment proof. Other media goes to the sales agent, never to silence. */

@@ -52,6 +52,9 @@ export type Store = {
   public_link_host?: 'custom' | 'subdomain' | null
   subscription_plan: 'starter' | 'silver' | 'gold' | 'business' | 'enterprise'
   preset_replies_enabled?: boolean
+  /** Missing until migration 078 has run. */
+  welcome_message_enabled?: boolean
+  welcome_message?: string | null
   subscription_expires_at: string | null
   subscription_trial_used_at?: string | null
   paddle_subscription_id?: string | null
@@ -83,6 +86,8 @@ export type UpdateStoreInput = {
   ai_language?: string | null
   ai_auto_reply_enabled?: boolean
   preset_replies_enabled?: boolean
+  welcome_message_enabled?: boolean
+  welcome_message?: string | null
   ai_order_confirm_reply?: string | null
   ai_third_party_consent_at?: string | null
   is_active?: boolean

@@ -21,6 +21,7 @@ export async function sendAutoReplyWhatsAppText(input: {
   customerWaNumber: string
   message: string
   shown?: InboxAiShownProduct | null
+  buttons?: Array<{ id: string; title: string }>
 }): Promise<void> {
   const store = await storeRepository.findStoreById(input.storeId)
   if (!store || !isWhatsAppReadyForStore(store)) return
@@ -34,6 +35,7 @@ export async function sendAutoReplyWhatsAppText(input: {
     to: customerWaNumber,
     message,
     credentials,
+    buttons: input.buttons,
   })
 
   await recordOutboundWhatsAppMessage({

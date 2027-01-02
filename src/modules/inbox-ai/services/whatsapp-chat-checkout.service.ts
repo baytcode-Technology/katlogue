@@ -13,9 +13,9 @@ import { findVariantsByProductIds } from '../../products/repositories/product-va
 import type { Product } from '../../products/types/product.types.js'
 import type { ProductVariant } from '../../products/types/product-variant.types.js'
 import { isSimpleProductSellable, isVariantSellable } from '../../products/utils/product-inventory.js'
-import { findOrderById } from '../../orders/repositories/order.repository.js'
+import { findOrderById, findRecentChatOrders } from '../../orders/repositories/order.repository.js'
 import { createOrder } from '../../orders/services/create-order.service.js'
-import { parseStoredPaymentConfig, toPublicPaymentMethods } from '../../payments/lib/payment-config.js'
+import { chatCodAllowed, parseStoredPaymentConfig, toPublicPaymentMethods } from '../../payments/lib/payment-config.js'
 import { assertPaymentProofUrlForStore } from '../../payments/lib/payment-proof-url.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import type { Store } from '../../stores/types/store.types.js'
@@ -37,6 +37,7 @@ import {
   isBuyPhrase,
   matchCheckoutVariant,
   missingAddressFields,
+  newConfirmId,
   nextAddressDraft,
   nextCheckoutClaim,
   parseCommaAddress,
@@ -46,6 +47,7 @@ import {
   type CheckoutItem,
   type PaidOn,
   type PendingCheckout,
+  type PendingCheckoutAddress,
 } from '../pending-checkout.js'
 import { orderWhatsAppConfirmSentAt } from '../lib/order-confirm-persist.js'
 import { extractAskedSize } from '../agent/inbox-agent-tools.js'
@@ -254,6 +256,67 @@ export async function sendPaymentRequest(input: {
       message,
     })
   }
+}
+
+type PricedItem = { title: string; quantity: number; price: number }
+
+/** Item and address lines, so the customer can check them. */
+export function orderDetails(
+  order: { checkout: { address: PendingCheckoutAddress | null }; total: number; items: PricedItem[] },
+  currency: string
+): string {
+  const { items, total } = order
+  const { address } = order.checkout
+  return [
+    ...items.map((item) =>
+      items.length === 1
+        ? `${item.title} × ${item.quantity} = ${formatMoney(total, currency)}`
+        : `• ${item.title} × ${item.quantity} = ${formatMoney(item.price, currency)}`
+    ),
+    items.length > 1 ? `Total: ${formatMoney(total, currency)}` : '',
+    address
+      ? `Deliver to: ${[address.name, address.address, address.city, address.district, address.state, address.postcode]
+          .filter((part, index, all) => part && all.indexOf(part) === index)
+          .join(', ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+const CONFIRM = 'cod_confirm:'
+const MAX_WITH_BUTTONS = 1000
+/** Cash orders one chat can place in a day before a person has to look. */
+const MAX_COD_ORDERS = 3
+const DAY_MS = 24 * 60 * 60 * 1000
+
+export const isConfirmTap = (button: string) => button.startsWith(CONFIRM)
+
+/** Cash on delivery: nothing is ordered until the customer taps Confirm order under this. */
+export async function sendCodSummary(input: {
+  store: Store
+  conversationId: number
+  to: string
+  total: number
+  details: string
+  confirmId: string
+  note?: string
+}): Promise<void> {
+  const to = { storeId: input.store.id, conversationId: input.conversationId, customerWaNumber: input.to }
+  const ask = `Pay ${formatMoney(input.total, input.store.currency)} in cash on delivery.\n\nTap Confirm order to place it.`
+  let message = [input.note, `Please check your order:\n${input.details}`, ask].filter(Boolean).join('\n\n')
+  if (message.length > MAX_WITH_BUTTONS) {
+    await sendAutoReplyWhatsAppText({ ...to, message })
+    message = ask
+  }
+  await sendAutoReplyWhatsAppText({
+    ...to,
+    message,
+    buttons: [
+      { id: `${CONFIRM}${input.confirmId}`, title: 'Confirm order' },
+      { id: 'cod_change', title: 'Change' },
+    ],
+  })
 }
 
 /** Size in this message, else the latest size the customer named this visit. */
@@ -584,6 +647,12 @@ export async function handleWhatsAppCheckoutText(input: {
 
   if (!checkout) return false
 
+  // Steps only the sales agent uses.
+  if (checkout.status === 'need_payment' || checkout.status === 'awaiting_confirm') {
+    await clear(input.store.id, input.conversation.id)
+    return false
+  }
+
   if (checkout.status !== 'creating' && orderConfirmedAfter(recentMessages, checkout.created_at)) {
     await clear(input.store.id, input.conversation.id)
     return false
@@ -696,12 +765,25 @@ export async function handleWhatsAppCheckoutText(input: {
 
 /** They may already have paid, so a person has to take over. */
 async function handOverUnavailable(store: Store, conversation: WhatsAppConversation): Promise<void> {
+  await handOver(
+    store,
+    conversation,
+    'Something in your order is not available any more, so the order is not placed. The shop team will contact you here. If you have already paid, they will sort that out with you.',
+    'Sent a payment screenshot, but an item is no longer available'
+  )
+}
+
+async function handOver(
+  store: Store,
+  conversation: WhatsAppConversation,
+  message: string,
+  preview: string
+): Promise<void> {
   await reply({
     storeId: store.id,
     conversationId: conversation.id,
     to: conversation.customer_wa_number,
-    message:
-      'Something in your order is not available any more, so the order is not placed. The shop team will contact you here. If you have already paid, they will sort that out with you.',
+    message,
   })
   try {
     await markStaffWaiting({ channel: 'whatsapp', storeId: store.id, conversationId: conversation.id })
@@ -709,7 +791,7 @@ async function handOverUnavailable(store: Store, conversation: WhatsAppConversat
       storeId: store.id,
       storeSlug: store.slug,
       conversationId: conversation.id,
-      preview: 'Sent a payment screenshot, but an item is no longer available',
+      preview,
       senderLabel: conversation.customer_name?.trim() || conversation.customer_wa_number,
       customerPhone: conversation.customer_wa_number,
       title: 'Customer waiting',
@@ -883,4 +965,133 @@ export async function handleWhatsAppCheckoutImage(input: {
     })
   }
   return true
+}
+
+/** The customer tapped Confirm order. Places exactly what that summary showed, once. */
+export async function confirmCodOrder(input: {
+  storeId: number
+  conversationId: number
+  button: string
+}): Promise<void> {
+  const store = await storeRepository.findStoreById(input.storeId)
+  const conversation = await whatsappChatRepository.findConversationById({
+    storeId: input.storeId,
+    conversationId: input.conversationId,
+  })
+  if (!store || !conversation) return
+
+  const scope = { storeId: store.id, conversationId: conversation.id }
+  const to = conversation.customer_wa_number
+  const say = (message: string) => reply({ ...scope, to, message })
+  const confirmId = input.button.slice(CONFIRM.length)
+  const orders = await findRecentChatOrders({ ...scope, since: new Date(Date.now() - DAY_MS).toISOString() })
+
+  let checkout = parsePendingCheckout(conversation.pending_checkout)
+  if (checkout && checkout.status !== 'creating' && isCheckoutExpired(checkout)) {
+    await clear(store.id, conversation.id)
+    checkout = null
+  }
+  if (!checkout) {
+    await say(
+      orders[0]
+        ? `Your order ${orders[0].order_number} is already placed.`
+        : 'This order summary is no longer open. Tell us here what you would like to order.'
+    )
+    return
+  }
+  if (checkout.status === 'creating') {
+    // The server stopped while placing it. Only a person can tell how far it got.
+    await handOver(store, conversation, 'The shop team will check your order and reply to you here.', 'Confirmed an order, but it may not be placed')
+    return
+  }
+  if (checkout.status !== 'awaiting_confirm' || !checkout.confirm_id || !checkout.address) {
+    await say('Your order has changed since that summary. Please continue from our last message here.')
+    return
+  }
+
+  const offers = await Promise.all(checkoutItems(checkout).map((item) => loadItemOffer(store, item)))
+  const items: PricedItem[] = []
+  for (const [index, offer] of offers.entries()) {
+    if (!offer || requiresCustomerPhotos(offer.product)) {
+      await clear(store.id, conversation.id)
+      await say(`${checkoutItems(checkout)[index].title} is not available any more, so nothing is ordered. Tell us here if you would like something else.`)
+      return
+    }
+    items.push({ ...checkoutItems(checkout)[index], price: offer.total })
+  }
+  const total = items.reduce((sum, item) => sum + item.price, 0)
+
+  if (!hasAiAccess(store) || !chatCodAllowed(parseStoredPaymentConfig(store.payment_config), total)) {
+    await clear(store.id, conversation.id)
+    await handOver(store, conversation, 'Cash on delivery is not available for this order, so it is not placed. The shop team will contact you here.', 'Tried to confirm a cash on delivery order')
+    return
+  }
+  const open = orders.filter((order) => order.payment_status === 'pending' && order.order_status !== 'cancelled')
+  if (open.length >= MAX_COD_ORDERS) {
+    await clear(store.id, conversation.id)
+    await handOver(store, conversation, 'You already have several cash on delivery orders today, so this one is not placed yet. The shop team will contact you here.', `Wants to place more than ${MAX_COD_ORDERS} cash on delivery orders today`)
+    return
+  }
+
+  if (checkout.confirm_id !== confirmId || checkout.confirm_total !== total) {
+    const next = { ...checkout, confirm_id: newConfirmId(), confirm_total: total }
+    await save(store.id, conversation.id, next)
+    await sendCodSummary({
+      store,
+      conversationId: conversation.id,
+      to,
+      total,
+      details: orderDetails({ checkout, total, items }, store.currency),
+      confirmId: next.confirm_id,
+      note: checkout.confirm_total !== total ? 'The price has changed, so please check again.' : 'Your order has changed since that summary.',
+    })
+    return
+  }
+
+  const won = await claimWhatsAppPendingCheckout({
+    ...scope,
+    checkout: { ...checkout, status: 'creating' },
+    confirmId,
+  })
+  if (!won) return
+
+  let orderNumber: string
+  let confirmSent = false
+  try {
+    const placed = await createOrder(store.id, store.currency, {
+      whatsapp_number: to,
+      name: checkout.address.name,
+      items: checkoutItems(checkout).map((item) => ({
+        product_id: item.product_id,
+        quantity: item.quantity,
+        ...(item.variant_id ? { variant_id: item.variant_id } : {}),
+      })),
+      payment_method: 'cod',
+      shipping_address: checkout.address,
+      conversation_id: conversation.id,
+      source: 'whatsapp',
+      chat_checkout: true,
+    })
+    orderNumber = placed.order.order_number
+    const saved = await findOrderById(placed.order.id).catch(() => null)
+    confirmSent = saved ? orderWhatsAppConfirmSentAt(saved) !== null : false
+  } catch (err) {
+    console.error('[inbox-ai] cash on delivery order failed', err)
+    if (err instanceof AppError && err.code && UNAVAILABLE_CODES.has(err.code)) {
+      await clear(store.id, conversation.id)
+      await say('Something in your order just sold out, so nothing is ordered. Tell us here if you would like something else.')
+      return
+    }
+    await save(store.id, conversation.id, checkout)
+    await say('I could not place the order. Please tap Confirm order again.')
+    return
+  }
+
+  try {
+    await clear(store.id, conversation.id)
+  } catch (err) {
+    console.error('[inbox-ai] whatsapp checkout clear failed after order', err)
+  }
+  // The shop's own confirmation, with the number and items, usually went out just now.
+  if (!confirmSent) await say(`Order ${orderNumber} is placed. Please pay ${formatMoney(total, store.currency)} in cash when it arrives.`)
 }

@@ -290,8 +290,9 @@ export function buildWebhookEventKey(change: ParsedWebhookChange): string | null
   return parts.sort().join('|')
 }
 
+/** Text, with up to three buttons the customer can tap. WhatsApp allows 1,024 characters with buttons. */
 export async function sendTextMessage(
-  input: SendTextMessageInput
+  input: SendTextMessageInput & { buttons?: Array<{ id: string; title: string }> }
 ): Promise<SendTextMessageResult> {
   const to = normalizeWhatsAppNumber(input.to)
   const message = input.message.trim()
@@ -306,8 +307,16 @@ export async function sendTextMessage(
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         to,
-        type: 'text',
-        text: { preview_url: false, body: message },
+        ...(input.buttons?.length
+          ? {
+              type: 'interactive',
+              interactive: {
+                type: 'button',
+                body: { text: message },
+                action: { buttons: input.buttons.map((reply) => ({ type: 'reply', reply })) },
+              },
+            }
+          : { type: 'text', text: { preview_url: false, body: message } }),
       },
       { headers: authHeaders(input.credentials), timeout: 15_000 }
     )

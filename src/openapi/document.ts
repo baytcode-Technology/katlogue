@@ -735,7 +735,14 @@ export function buildOpenApiDocument() {
         MerchantPaymentConfigView: {
           type: 'object',
           properties: {
-            cod: { type: 'object', properties: { enabled: { type: 'boolean', example: true } } },
+            cod: {
+              type: 'object',
+              properties: {
+                enabled: { type: 'boolean', example: true },
+                chat_enabled: { type: 'boolean', example: false, description: 'COD booking inside WhatsApp' },
+                chat_max_amount: { type: 'number', nullable: true, example: 3000 },
+              },
+            },
             razorpay: {
               type: 'object',
               properties: {
@@ -764,7 +771,14 @@ export function buildOpenApiDocument() {
         UpdatePaymentConfigBody: {
           type: 'object',
           properties: {
-            cod: { type: 'object', properties: { enabled: { type: 'boolean' } } },
+            cod: {
+              type: 'object',
+              properties: {
+                enabled: { type: 'boolean' },
+                chat_enabled: { type: 'boolean' },
+                chat_max_amount: { type: 'number', nullable: true },
+              },
+            },
             razorpay: {
               type: 'object',
               properties: {

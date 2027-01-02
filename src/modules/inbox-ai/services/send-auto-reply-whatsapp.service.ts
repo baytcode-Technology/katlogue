@@ -9,7 +9,7 @@ import {
   sendTextMessage,
 } from '../../whatsapp/services/whatsapp.service.js'
 
-import type { ChatButton, ChatList } from '../lib/order-buttons.js'
+import type { ChatButton, ChatCard, ChatList } from '../lib/order-buttons.js'
 
 export type InboxAiShownProduct = {
   productId: number
@@ -25,6 +25,9 @@ export async function sendAutoReplyWhatsAppText(input: {
   shown?: InboxAiShownProduct | null
   buttons?: ChatButton[]
   list?: ChatList
+  cards?: ChatCard[]
+  /** The products on the cards. */
+  shownMany?: InboxAiShownProduct[]
 }): Promise<void> {
   const store = await storeRepository.findStoreById(input.storeId)
   if (!store || !isWhatsAppReadyForStore(store)) return
@@ -40,6 +43,7 @@ export async function sendAutoReplyWhatsAppText(input: {
     credentials,
     buttons: input.buttons,
     list: input.list,
+    cards: input.cards,
   })
 
   await recordOutboundWhatsAppMessage({
@@ -48,9 +52,13 @@ export async function sendAutoReplyWhatsAppText(input: {
     customerWaNumber,
     metaMessageId: metaResult.metaMessageId,
     type: 'text',
-    textBody: message,
+    // Staff see what was on the cards, and the AI knows it in later messages.
+    textBody: [message, ...(input.cards ?? []).map((card) => `• ${card.text.replace('\n', ' · ')}`)].join('\n'),
     preview: message,
-    rawPayload: inboxAiPayload(metaResult.raw, input.shown),
+    rawPayload: {
+      ...inboxAiPayload(metaResult.raw, input.shown),
+      ...(input.shownMany ? { products: input.shownMany } : {}),
+    },
     duplicate: 'reload',
   })
 }

@@ -19,7 +19,8 @@ import {
   splitNewMessages,
   type InboxAiChannel,
 } from './conversation-history.service.js'
-import { ADDRESS_BUTTONS, orderButtonsOn, parseOrderTap, paymentButtons, type ChatButton } from '../lib/order-buttons.js'
+import { ADDRESS_BUTTONS, orderButtonsOn, orderTexts, parseOrderTap, paymentButtons, type ChatButton } from '../lib/order-buttons.js'
+import { sendCategory, sendMenu, sendProductCards } from './browse-buttons.service.js'
 import { addressLine, lastChatAddress, sendProductWithButtons } from './order-buttons.service.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 import { attachRepliedMessages, findChatLine } from './replied-message.service.js'
@@ -233,18 +234,38 @@ async function writeAndSend(
       ].join('\n\n')
     )
   } else {
-    const { ask } = result
-    if (result.message && ask?.kind === 'payment') await sendText(result.message, paymentButtons(ask))
+    const { ask, browse } = result
+    const chat = { store, conversation: whatsapp }
+    const customerLines = [...newMessages].reverse().concat([...history].reverse().filter((line) => line.role === 'customer'))
+    const texts = orderTexts(customerLines.map((line) => line.text))
+    const withButtons = result.cardButtons && !ask && !result.payment
+    let cards = result.cards
+    let said = false
+    if (result.message && browse) {
+      if (browse.category) {
+        await sendCategory(chat, browse.category, 0, texts, result.message)
+        said = true
+      } else said = await sendMenu(chat, result.message, texts)
+    } else if (result.message && withButtons && cards.length > 1) {
+      const rows = cards.map((card) => ({
+        item: { product: card.product, variants: card.activeVariants ?? [], category: card.categoryName ?? null },
+        variant: card.variant,
+      }))
+      const left = await sendProductCards(chat, rows, result.message, texts)
+      said = left.length < rows.length
+      cards = cards.filter((_, i) => left.includes(rows[i]))
+    }
+    if (said) progress.sent = true
+    else if (result.message && ask?.kind === 'payment') await sendText(result.message, paymentButtons(ask))
     else if (result.message && ask?.kind === 'address') {
       await sendText(`${result.message}\n\n${addressLine(ask.address)}`, ADDRESS_BUTTONS)
     } else if (result.message) await sendText(result.message)
     else if (!result.payment) await sendText(HOLDING_LINE)
 
-    for (const card of result.cards) {
+    for (const card of cards) {
       const caption = salesCardCaption(card, store.currency)
-      if (result.cardButtons && !ask && !result.payment && (card.product.customer_photo_count ?? 0) === 0) {
-        const typedLines = [...newMessages, ...[...history].reverse().filter((line) => line.role === 'customer')].map((line) => line.text)
-        await sendProductWithButtons({ store, conversation: whatsapp, card, caption, alone: result.cards.length === 1, typedLines })
+      if (withButtons && (card.product.customer_photo_count ?? 0) === 0) {
+        await sendProductWithButtons({ ...chat, card, caption, alone: result.cards.length === 1, texts })
         continue
       }
       const shown = {

@@ -15,7 +15,7 @@ export const standIn = {
   /** Makes one kind of database call fail. */
   fail: (() => false) as (method: string, table: string) => boolean,
   /** What the customer received. */
-  sent: [] as Array<{ text: string; buttons: Array<{ id: string; title: string }>; kind?: 'photo' | 'list' }>,
+  sent: [] as Array<{ text: string; buttons: Array<{ id: string; title: string }>; kind?: 'photo' | 'list' | 'cards' }>,
   /** Makes Meta refuse the next messages. */
   refuse: 0,
   /** Answers the chat model's calls. Without it, no test may call the model. */
@@ -93,6 +93,10 @@ globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}
 
 const photo = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'red' } }).jpeg().toBuffer()
 axios.defaults.adapter = async (config) => {
+  if (config.method === 'head') {
+    const type = /\.webp/.test(String(config.url)) ? 'image/webp' : 'image/jpeg'
+    return { data: '', status: 200, statusText: 'OK', headers: { 'content-type': type, 'content-length': '1000' }, config }
+  }
   if (config.url === 'http://img.test/a.jpg') {
     return { data: photo, status: 200, statusText: 'OK', headers: {}, config }
   }
@@ -112,7 +116,22 @@ axios.defaults.adapter = async (config) => {
     return { data: { message_id: `ig.${nextId++}` }, status: 200, statusText: 'OK', headers: {}, config }
   }
   const { interactive } = body
-  if (interactive) {
+  if (interactive?.type === 'carousel') {
+    const { cards } = interactive.action
+    assert.ok(cards.length >= 2 && cards.length <= 10 && interactive.body.text.length <= 1024 && !interactive.header)
+    cards.forEach((card: any, index: number) => {
+      assert.equal(card.card_index, index)
+      assert.match(card.header.image.link, /\.jpg$/)
+      assert.ok(card.body.text.length <= 160 && card.body.text.split('\n').length <= 3)
+      assert.equal(card.action.buttons.length, 1)
+      assert.ok(card.action.buttons[0].quick_reply.title.length <= 20)
+    })
+    standIn.sent.push({
+      text: [interactive.body.text, ...cards.map((card: any) => card.body.text.replace('\n', ' · '))].join('\n'),
+      buttons: cards.map((card: any) => card.action.buttons[0].quick_reply),
+      kind: 'cards',
+    })
+  } else if (interactive) {
     const rows = interactive.action.sections?.flatMap((section: any) => section.rows)
     const buttons = rows ?? interactive.action.buttons.map((item: any) => item.reply)
     assert.ok(interactive.body.text.length <= 1024 && buttons.length > 0)

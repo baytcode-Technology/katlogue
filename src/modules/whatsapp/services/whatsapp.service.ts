@@ -291,6 +291,7 @@ export function buildWebhookEventKey(change: ParsedWebhookChange): string | null
 }
 
 type ReplyButtons = Array<{ id: string; title: string }>
+type PhotoCard = { photo: string; text: string; button: { id: string; title: string } }
 type OptionList = { button: string; rows: Array<{ id: string; title: string; description?: string }> }
 
 function interactiveMessage(input: { body: string; buttons?: ReplyButtons; list?: OptionList; imageId?: string }) {
@@ -307,12 +308,33 @@ function interactiveMessage(input: { body: string; buttons?: ReplyButtons; list?
   }
 }
 
+/** Two to ten photo cards to swipe, each with one button. */
+function carouselMessage(body: string, cards: PhotoCard[]) {
+  return {
+    type: 'interactive',
+    interactive: {
+      type: 'carousel',
+      body: { text: body },
+      action: {
+        cards: cards.map((card, index) => ({
+          card_index: index,
+          // Meta's own example for quick replies uses this type too.
+          type: 'cta_url',
+          header: { type: 'image', image: { link: card.photo } },
+          body: { text: card.text },
+          action: { buttons: [{ type: 'quick_reply', quick_reply: card.button }] },
+        })),
+      },
+    },
+  }
+}
+
 /**
  * Text, with up to three buttons or a list of up to ten rows the customer can tap.
  * WhatsApp allows 1,024 characters with buttons.
  */
 export async function sendTextMessage(
-  input: SendTextMessageInput & { buttons?: ReplyButtons; list?: OptionList }
+  input: SendTextMessageInput & { buttons?: ReplyButtons; list?: OptionList; cards?: PhotoCard[] }
 ): Promise<SendTextMessageResult> {
   const to = normalizeWhatsAppNumber(input.to)
   const message = input.message.trim()
@@ -327,7 +349,9 @@ export async function sendTextMessage(
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         to,
-        ...(input.buttons?.length || input.list
+        ...(input.cards
+          ? carouselMessage(message, input.cards)
+          : input.buttons?.length || input.list
           ? interactiveMessage({ body: message, buttons: input.buttons, list: input.list })
           : { type: 'text', text: { preview_url: false, body: message } }),
       },

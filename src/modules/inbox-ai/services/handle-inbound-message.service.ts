@@ -50,7 +50,8 @@ import {
   getStoreHomeUrl,
 } from './catalog-search.service.js'
 import { AI_NOTICE, buildWelcomeMessage } from '../lib/welcome-message.js'
-import { parseOrderTap } from '../lib/order-buttons.js'
+import { orderButtonsOn, orderTexts, parseOrderTap } from '../lib/order-buttons.js'
+import { sendMenu } from './browse-buttons.service.js'
 import { handleOrderTap } from './order-buttons.service.js'
 import { cannedGreetingText, classifyBareHello, isOnlyHello } from './greeting-reply.js'
 import { shouldSkipAutomatedInbound, storeAlreadyGreeted } from './skip-automated-inbound.js'
@@ -587,7 +588,7 @@ async function processWithSalesAgent(
   }
 
   if (welcome === 'only') {
-    if (await startSending(chatOf(input))) await sendWelcome(input, store, conversation)
+    if (await startSending(chatOf(input))) await sendWelcome(input, store, conversation, true)
     return
   }
 
@@ -661,13 +662,18 @@ async function welcomeFor(
 async function sendWelcome(
   input: HandleInboundInboxAiInput,
   store: Store,
-  conversation: WhatsAppConversation | InstagramConversation
+  conversation: WhatsAppConversation | InstagramConversation,
+  /** They only said hello, so show what the shop sells. */
+  menu = false
 ): Promise<void> {
   const scope = { channel: input.channel, storeId: input.storeId, conversationId: input.conversationId }
   const aiNotice =
     aiIsOn(store) && !conversation.ai_disclosure_sent && (await tryMarkAiDisclosureSent(scope))
   const message = buildWelcomeMessage(store, { channel: input.channel, aiNotice })
   try {
+    if (menu && aiIsOn(store) && orderButtonsOn(store.id) && 'customer_wa_number' in conversation) {
+      if (await sendMenu({ store, conversation }, message, orderTexts([input.textBody]))) return
+    }
     if (input.channel === 'whatsapp' && 'customer_wa_number' in conversation) {
       await sendAutoReplyWhatsAppText({ ...scope, customerWaNumber: conversation.customer_wa_number, message })
     } else if ('customer_ig_id' in conversation) {

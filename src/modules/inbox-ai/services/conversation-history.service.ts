@@ -73,15 +73,19 @@ export function toHistoryLine(m: WhatsAppMessage | InstagramMessage): Conversati
   if (role === 'store' && !('raw_payload' in m && isAutoReplyPayload(m.raw_payload))) {
     line.staff = true
   }
+  const shownMany = role === 'store' && 'raw_payload' in m ? shownManyFromPayload(m.raw_payload) : []
+  if (shownMany.length > 0) line.shownMany = shownMany
   return shown ? { ...line, shown } : line
 }
 
 /** Id of the order button or list row of ours that this message is a tap on. */
 export function tappedOrderButton(raw: unknown): string | null {
   const payload = raw as {
+    // A tap on a swipe card arrives like this.
+    button?: { payload?: unknown }
     interactive?: { button_reply?: { id?: unknown }; list_reply?: { id?: unknown } }
   } | null
-  const id = payload?.interactive?.button_reply?.id ?? payload?.interactive?.list_reply?.id
+  const id = payload?.interactive?.button_reply?.id ?? payload?.interactive?.list_reply?.id ?? payload?.button?.payload
   return typeof id === 'string' && (id.startsWith('cod_') || parseOrderTap(id)) ? id : null
 }
 
@@ -94,6 +98,12 @@ function selectedMessageId(raw: unknown): string | null {
 
 function isAutoReplyPayload(raw: unknown): boolean {
   return Boolean(raw) && typeof raw === 'object' && (raw as { source?: unknown }).source === 'inbox_ai'
+}
+
+function shownManyFromPayload(raw: unknown): NonNullable<ConversationHistoryLine['shownMany']> {
+  const { source, products } = (raw ?? {}) as { source?: unknown; products?: unknown }
+  if (source !== 'inbox_ai' || !Array.isArray(products)) return []
+  return products.flatMap((row) => shownFromPayload({ source, ...row, productTitle: row?.title }) ?? [])
 }
 
 function shownFromPayload(raw: unknown): ConversationHistoryLine['shown'] {

@@ -101,7 +101,9 @@ PRODUCTS
     input.orderButtons
       ? `
 - Under each card the customer gets buttons to order it, or to pick the size, colour or other option. So do not ask which option they want, do not list options, and never ask "is this the one?". Attach the card and say one short friendly line. For an option they did not name themselves, attach the card with productId alone.
-- When they want to buy but have not named every option, attach that card with productId alone instead of asking. When they named the exact option, call start_checkout at once without asking them to confirm.`
+- When they want to buy but have not named every option, attach that card with productId alone instead of asking. When they named the exact option, call start_checkout at once without asking them to confirm.
+- When they only greet you, or ask generally what you have or sell, set browse to "categories" and ask in one short line what they would like to see, adding that they can also type it. Do not list the categories yourself.
+- When they name a category with nothing more specific, also as a question ("do you have X?"), set browse to that category's exact name instead of searching, so they see its products at once. Never answer that with "categories" or by asking which kind. With any detail (colour, size, price, use, a name), search and attach the cards that fit, up to 10; several cards go out together as photos to swipe.`
       : ''
   }
 - One card is normal. Send up to four when they want to compare or see more, and prefer ones not shown yet. When you name several colours or designs that fit, attach a card for each so they can see them.

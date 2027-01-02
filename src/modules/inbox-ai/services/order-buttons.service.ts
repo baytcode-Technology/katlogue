@@ -26,6 +26,7 @@ import {
   optionsId,
   orderTexts,
   parseOrderTap,
+  type OrderTexts,
   paymentButtons,
   type ChatButton,
 } from '../lib/order-buttons.js'
@@ -40,6 +41,7 @@ import {
   type PendingCheckoutAddress,
 } from '../pending-checkout.js'
 import { changeWhatsAppPendingCheckout } from '../repositories/conversation-ai.repository.js'
+import { sendCategory, sendMenu } from './browse-buttons.service.js'
 import { getMatchImageUrl, getStoreHomeUrl, toMatch, type CatalogMatch } from './catalog-search.service.js'
 import { fetchRecentConversationHistory } from './conversation-history.service.js'
 import { sendAutoReplyWhatsAppImage, sendAutoReplyWhatsAppText } from './send-auto-reply-whatsapp.service.js'
@@ -48,7 +50,7 @@ import { orderDetails, sendCodSummary, sendPaymentRequest } from './whatsapp-cha
 /** Name, address, city, district, state and PIN. */
 const ADDRESS_FIELDS = 6
 
-type Chat = { store: Store; conversation: WhatsAppConversation }
+export type Chat = { store: Store; conversation: WhatsAppConversation }
 
 /** The address of this chat's last order. Only orders placed in this same chat count. */
 export async function lastChatAddress(chat: {
@@ -64,7 +66,7 @@ export const addressLine = (address: PendingCheckoutAddress) =>
     .filter((part, index, all) => part && all.indexOf(part) === index)
     .join(', ')
 
-const sendTo = ({ store, conversation }: Chat) => ({
+export const sendTo = ({ store, conversation }: Chat) => ({
   storeId: store.id,
   conversationId: conversation.id,
   customerWaNumber: conversation.customer_wa_number,
@@ -78,13 +80,12 @@ const sellableOf = (product: Product, variants: ProductVariant[]) =>
  * `alone` is false when several products go out together, so each keeps its options behind one button.
  */
 export async function sendProductWithButtons(
-  chat: Chat & { card: CatalogMatch; caption: string; alone: boolean; typedLines: string[] }
+  chat: Chat & { card: CatalogMatch; caption: string; alone: boolean; texts: OrderTexts }
 ): Promise<void> {
-  const { store, card, alone } = chat
+  const { store, card, alone, texts } = chat
   const { product } = card
   const productId = Number(product.id)
   const money = (amount: number) => formatMoney(amount, store.currency)
-  const texts = orderTexts(chat.typedLines)
   const sellable = sellableOf(product, card.activeVariants ?? [])
   const orderThis = (variantId: number | null): ChatButton => ({ id: buyId(productId, variantId), title: texts.order })
 
@@ -132,7 +133,7 @@ async function sendOptions(
   product: Product,
   sellable: ProductVariant[],
   chosen: { variant: ProductVariant | null; fixed: number },
-  texts: ReturnType<typeof orderTexts>,
+  texts: OrderTexts,
   note = ''
 ): Promise<void> {
   const choice = nextOptionChoice(product, sellable, (amount) => formatMoney(amount, chat.store.currency), chosen)
@@ -181,7 +182,7 @@ async function goOn(
   chat: Chat,
   next: PendingCheckout,
   before: PendingCheckout | null,
-  texts: ReturnType<typeof orderTexts>
+  texts: OrderTexts
 ): Promise<void> {
   const { store, conversation } = chat
   const to = sendTo(chat)
@@ -233,6 +234,12 @@ export async function handleOrderTap(chat: Chat & { button: string }): Promise<v
   if (saved?.status === 'creating') return say(texts.placing)
   const classic = saved?.status === 'choosing' || saved?.status === 'need_variant'
   const open = saved && !classic && !isCheckoutExpired(saved) ? saved : null
+
+  if (tap.kind === 'menu') {
+    if (!(await sendMenu(chat, texts.browse, texts, tap.page))) await say(texts.gone)
+    return
+  }
+  if (tap.kind === 'category') return sendCategory(chat, tap.category, tap.page, texts)
 
   if (tap.kind === 'pay' || tap.kind === 'address') {
     if (!open) return say(texts.closed)

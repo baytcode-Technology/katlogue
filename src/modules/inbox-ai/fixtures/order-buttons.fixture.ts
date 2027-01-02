@@ -231,8 +231,9 @@ await test('an option they named gets Order this and Other options', async () =>
   assert.deepEqual(labels(), ['S', 'M'])
 })
 
-await test('several products each keep their options behind one button', async () => {
+await test('several products without good photos each keep their options behind one button', async () => {
   reset()
+  for (const row of standIn.tables.products) row.thumbnail_url = null
   await say('show me the saree and lamp', show('4,1'))
   assert.deepEqual(standIn.sent.slice(-2).map((item) => item.buttons.map((button) => button.title)), [['Choose option'], ['Order this']])
 })

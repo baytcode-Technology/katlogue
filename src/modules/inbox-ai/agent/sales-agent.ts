@@ -41,6 +41,7 @@ import type {
 import { orderIntent, paymentFacts } from './inbox-agent-tools.js'
 import { searchItems, searchWords, type CatalogItem } from './sales-agent-catalog.js'
 import { factProblems, hasEnglishSentence, plainMessage, wordingProblems } from './sales-agent-check.js'
+import { ALL_PRODUCTS, categoryGroups } from '../lib/browse.js'
 import { chatPayments, sameItems, settleCheckout } from '../lib/settle-checkout.js'
 import { buildSalesAgentPrompt, voiceNoteRules } from './sales-agent-prompt.js'
 
@@ -87,6 +88,8 @@ export type SalesAgentResult = {
   ask: SalesAgentAsk | null
   /** Send product cards with order buttons. */
   cardButtons: boolean
+  /** Show the category buttons, or the products of one category, with the message. */
+  browse: { category: string | null } | null
 }
 
 export type SalesAgentInput = {
@@ -252,6 +255,8 @@ const REPLY: LlmToolDefinition = {
   },
 }
 
+const MAX_SWIPE_CARDS = 10
+
 const REPLY_WITH_BUTTONS: LlmToolDefinition = {
   ...REPLY,
   parameters: {
@@ -261,7 +266,12 @@ const REPLY_WITH_BUTTONS: LlmToolDefinition = {
       cards: {
         type: 'string',
         description:
-          'Product cards to attach, separated by commas. productId:variantId such as "18:84" when the customer named that exact option. Otherwise productId alone such as "18": buttons under the card then let them pick. Empty for none.',
+          'Product cards to attach, up to 10, separated by commas. productId:variantId such as "18:84" when the customer named that exact option. Otherwise productId alone such as "18": buttons under the card then let them pick. Empty for none.',
+      },
+      browse: {
+        type: 'string',
+        description:
+          'Use instead of cards when they ask generally. "categories" puts a button for each category under your message. The exact name of one category shows its products as photo cards to swipe. Empty otherwise.',
       },
     },
   },
@@ -324,6 +334,7 @@ function describeLine(line: ConversationHistoryLine): Record<string, unknown> {
     const { role, text, shown } = line.repliedTo
     return { ...said, repliedTo: describeLine({ role, text, shown }) }
   }
+  if (line.shownMany) return { shop: line.text, cards: line.shownMany.map((row) => itemKey(row.productId, row.variantId).replace(/:$/, '')) }
   if (!line.shown) return { shop: line.text }
   return {
     shop: line.text,
@@ -386,7 +397,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
 
   let checkout = chatCheckout ? await deps.loadCheckout() : null
   const facts: string[] = []
-  let sent: { message: string; cards: CatalogMatch[] } | null = null
+  let sent: { message: string; cards: CatalogMatch[]; browse: SalesAgentResult['browse'] } | null = null
   let helpline = false
   let payment: Payment | null = null
   let ask: SalesAgentAsk | null = null
@@ -397,12 +408,12 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   let selectionQuestioned = false
   let whichQuestioned = false
   const lastSaid = history.map((line) => line.role).lastIndexOf('customer')
-  const justShown = new Set(history.slice(lastSaid + 1).flatMap((line) => (line.shown ? [line.shown.productId] : [])))
+  const justShown = new Set(history.slice(lastSaid + 1).flatMap((line) => [...(line.shown ? [line.shown] : []), ...(line.shownMany ?? [])].map((row) => row.productId)))
   /** Cards of the last shop turn that had any. */
   const lastCards = new Set<string>()
   for (const line of [...history].reverse()) {
     if (line.role === 'customer' && lastCards.size > 0) break
-    if (line.shown) lastCards.add(itemKey(line.shown.productId, line.shown.variantId))
+    for (const row of [...(line.shown ? [line.shown] : []), ...(line.shownMany ?? [])]) lastCards.add(itemKey(row.productId, row.variantId))
   }
   const selectedNothing = !input.newMessages.some((line) => line.repliedTo)
   const selectedCards = input.newMessages
@@ -471,6 +482,14 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         item.quantity === (before?.quantity ?? 1) || new RegExp(`(?<!\\d)${item.quantity}(?!\\d)`).test(lastShopText)
       return !seen || !counted
     })
+  }
+
+  /** They used a word that, of the products just shown, only this one has in its name. */
+  function namedOnly(productId: number): boolean {
+    const nameOf = (id: number) => searchWords(byId.get(id)?.product.name ?? '')
+    const others = new Set([...justShown].filter((id) => id !== productId).flatMap(nameOf))
+    const said = new Set(searchWords(customerText))
+    return nameOf(productId).some((word) => said.has(word) && !others.has(word))
   }
 
   /** Resolves ids the model sent to something that can really be bought. */
@@ -750,7 +769,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
           }
         }
       }
-      if (selectedNothing && added.length === 1 && justShown.size > 1 && justShown.has(added[0].product_id) && !whichQuestioned) {
+      if (selectedNothing && added.length === 1 && justShown.size > 1 && justShown.has(added[0].product_id) && !whichQuestioned && !namedOnly(added[0].product_id)) {
         whichQuestioned = true
         return {
           error: `Not started. You just showed ${justShown.size} different products and they selected none. If their words do not tell which one they mean, ask, naming the choices. If they do, call start_checkout again with the same list.`,
@@ -856,7 +875,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     }
 
     if (name === 'send_reply') {
-      return acceptReply(textArg(args, 'message'), textArg(args, 'cards'), textArg(args, 'language'))
+      return acceptReply(textArg(args, 'message'), textArg(args, 'cards'), textArg(args, 'language'), buttonsOn ? textArg(args, 'browse') : '')
     }
     return { error: `Unknown tool ${name}` }
   }
@@ -867,12 +886,23 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     ? { customerText: heardVoice ? customerTyped : customerSaid, newestText: typedNew }
     : { customerText: customerSaid, newestText: customerText }
 
-  function acceptReply(rawMessage: string, rawCards: string, language = ''): unknown {
+  function readBrowse(text: string): SalesAgentResult['browse'] | { error: string } {
+    if (!text) return null
+    const groups = categoryGroups(catalog)
+    if (groups.length === 0) return { error: 'Nothing is in stock, so there is nothing to browse. Leave browse empty.' }
+    if (/^categor(?:y|ies)$/i.test(text)) return { category: groups.length === 1 ? ALL_PRODUCTS : null }
+    const group = groups.find((row) => row.name.trim().toLowerCase() === text.toLowerCase())
+    return group ? { category: group.id } : { error: `browse is "categories" or one of: ${groups.map((row) => row.name).join(', ')}.` }
+  }
+
+  function acceptReply(rawMessage: string, rawCards: string, language = '', rawBrowse = ''): unknown {
     const message = plainMessage(rawMessage)
     if (!message) return { error: 'The message is empty.' }
     const cards: CatalogMatch[] = []
     const problems: string[] = []
-    for (const part of rawCards.split(',').map((row) => row.trim()).filter(Boolean).slice(0, MAX_CARDS)) {
+    const browse = readBrowse(rawBrowse)
+    if (browse && 'error' in browse) problems.push(browse.error)
+    for (const part of rawCards.split(',').map((row) => row.trim()).filter(Boolean).slice(0, buttonsOn ? MAX_SWIPE_CARDS : MAX_CARDS)) {
       const [productId, variantId] = part.split(':').map(idArg)
       const open = buttonsOn && !variantId && productId ? byId.get(productId) : undefined
       if (open?.variants.some((variant) => isVariantSellable(open.product, variant))) {
@@ -908,7 +938,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       console.info('[sales-agent] reply sent back: %s', problems.join(' | '))
       return { error: 'Not sent. Fix this and call send_reply again.', problems }
     }
-    sent = { message, cards }
+    sent = { message, cards: browse ? [] : cards, browse: browse && 'category' in browse ? browse : null }
     return { ok: true }
   }
 
@@ -976,8 +1006,8 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     }
   }
 
-  const final = sent as { message: string; cards: CatalogMatch[] } | null
-  return { message: final?.message ?? null, cards: final?.cards ?? [], helpline, payment, ask, cardButtons: buttonsOn }
+  const final = sent as { message: string; cards: CatalogMatch[]; browse: SalesAgentResult['browse'] } | null
+  return { message: final?.message ?? null, cards: final?.cards ?? [], helpline, payment, ask, cardButtons: buttonsOn, browse: final?.browse ?? null }
 }
 
 function logFailure(err: unknown): void {

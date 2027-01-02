@@ -325,6 +325,23 @@ export async function findRecentChatOrders(input: {
   return data ?? []
 }
 
+/** Pieces sold per product in the newest 1,000 order lines. Order lines have no date of their own. */
+export async function countSoldByProduct(productIds: number[]): Promise<Map<number, number>> {
+  const sold = new Map<number, number>()
+  if (productIds.length === 0) return sold
+  const { data, error } = await supabaseAdmin
+    .from('order_items')
+    .select('product_id, quantity')
+    .in('product_id', productIds)
+    .order('id', { ascending: false })
+    .limit(1000)
+  if (error) throw new AppError(400, error.message, 'ORDER_ITEMS_LOOKUP_FAILED')
+  for (const row of data ?? []) {
+    sold.set(Number(row.product_id), (sold.get(Number(row.product_id)) ?? 0) + Number(row.quantity ?? 0))
+  }
+  return sold
+}
+
 /** Delivery address of the last order placed inside this chat. */
 export async function findLastChatAddress(input: { storeId: number; conversationId: number }): Promise<unknown> {
   const { data, error } = await supabaseAdmin

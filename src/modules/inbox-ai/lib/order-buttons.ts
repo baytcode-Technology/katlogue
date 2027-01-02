@@ -10,6 +10,8 @@ const MAX_ROWS = 10
 const MAX_ROW_LABEL = 24
 
 export type ChatButton = { id: string; title: string }
+/** A product card to swipe to. */
+export type ChatCard = { photo: string; text: string; button: ChatButton }
 export type ChatList = { button: string; rows: Array<ChatButton & { description?: string }> }
 
 /** CHAT_BUTTONS=all, or store ids such as "3,12". Empty keeps every shop on typed orders. */
@@ -24,9 +26,13 @@ export type OrderTap =
   | { kind: 'options'; productId: number; variantId: number | null; fixed: number }
   | { kind: 'pay'; method: 'upi' | 'cod' }
   | { kind: 'address'; same: boolean }
+  | { kind: 'menu'; page: number }
+  | { kind: 'category'; category: string; page: number }
 
 export const buyId = (productId: number, variantId: number | null) => `buy:${productId}:${variantId ?? ''}`
 export const optionsId = (productId: number) => `opt:${productId}::0`
+export const menuId = (page: number) => `menu:${page}`
+export const categoryId = (category: string, page: number) => `cat:${category}:${page}`
 export const SAME_ADDRESS = 'addr:same'
 export const NEW_ADDRESS = 'addr:new'
 
@@ -42,12 +48,16 @@ export function parseOrderTap(id: string): OrderTap | null {
       fixed: Number(options[3]),
     }
   }
+  const menu = /^menu:(\d{1,3})$/.exec(id)
+  if (menu) return { kind: 'menu', page: Number(menu[1]) }
+  const category = /^cat:(\d+|all|none):(\d{1,3})$/.exec(id)
+  if (category) return { kind: 'category', category: category[1], page: Number(category[2]) }
   if (id === 'pay:upi' || id === 'pay:cod') return { kind: 'pay', method: id === 'pay:upi' ? 'upi' : 'cod' }
   if (id === SAME_ADDRESS || id === NEW_ADDRESS) return { kind: 'address', same: id === SAME_ADDRESS }
   return null
 }
 
-const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`)
+export const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`)
 const valueOf = (variant: ProductVariant, key: string) => String(variant.options?.[key] ?? '').trim()
 
 /** Colour and the like first, size last: a size is only useful once the rest is known. */
@@ -139,6 +149,14 @@ const EN = {
   cod: 'Cash on delivery',
   same: 'Same address',
   new: 'New address',
+  want: 'I want this',
+  more: 'Show more',
+  categories: 'All categories',
+  seeProducts: 'See products',
+  browse: 'What would you like to see? Tap one, or just type what you want.',
+  swipe: 'Swipe to see them all, and tap the one you like.',
+  emptyCategory: 'Nothing is left there right now. Please pick another one, or just type what you want.',
+  moreProducts: (url: string) => `There is more. You can also see everything with photos on our website:\n${url}`,
   pick: (what: string) => `Please choose your ${what}.`,
   orType: 'Not in the list? Just type the one you want.',
   pay: 'How would you like to pay?',
@@ -154,10 +172,14 @@ const EN = {
   website: (url: string) => `Please order this one on our website:\n${url}`,
   tooMany: 'This order already has the most items we can take here. Please finish it first.',
 }
-type Texts = typeof EN
+export type OrderTexts = typeof EN
 
-const MANGLISH: Texts = {
+const MANGLISH: OrderTexts = {
   ...EN,
+  browse: 'Enthaanu kaanendath? Onnu tap cheyyu, allenkil vendath type cheytholu.',
+  swipe: 'Swipe cheythu nokku, ishtappettath tap cheytholu.',
+  emptyCategory: 'Athil ippol onnum illa. Vere onnu nokkamo, allenkil vendath type cheytholu.',
+  moreProducts: (url) => `Iniyum undu. Ellaam photo sahitham website-il kaanaam:\n${url}`,
   pick: (what) => `Ethu ${what} aanu vendath?`,
   orType: 'List-il illenkil vendath type cheytholu.',
   pay: 'Engane pay cheyyum?',
@@ -173,8 +195,12 @@ const MANGLISH: Texts = {
   website: (url) => `Ithu website-il order cheyyamo:\n${url}`,
 }
 
-const MALAYALAM: Texts = {
+const MALAYALAM: OrderTexts = {
   ...EN,
+  browse: 'എന്താണ് കാണേണ്ടത്? ഒന്ന് ടാപ്പ് ചെയ്യൂ, അല്ലെങ്കിൽ വേണ്ടത് ടൈപ്പ് ചെയ്താൽ മതി.',
+  swipe: 'സ്വൈപ്പ് ചെയ്ത് നോക്കൂ, ഇഷ്ടപ്പെട്ടത് ടാപ്പ് ചെയ്താൽ മതി.',
+  emptyCategory: 'അതിൽ ഇപ്പോൾ ഒന്നും ഇല്ല. വേറെ ഒന്ന് നോക്കാമോ, അല്ലെങ്കിൽ വേണ്ടത് ടൈപ്പ് ചെയ്താൽ മതി.',
+  moreProducts: (url) => `ഇനിയും ഉണ്ട്. എല്ലാം ഫോട്ടോ സഹിതം വെബ്സൈറ്റിൽ കാണാം:\n${url}`,
   pick: () => 'ഏതാണ് വേണ്ടത്? താഴെ നിന്ന് തിരഞ്ഞെടുക്കൂ.',
   orType: 'ലിസ്റ്റിൽ ഇല്ലെങ്കിൽ വേണ്ടത് ടൈപ്പ് ചെയ്താൽ മതി.',
   pay: 'എങ്ങനെ പേ ചെയ്യും?',
@@ -191,7 +217,7 @@ const MALAYALAM: Texts = {
 }
 
 /** Texts in the language the customer last typed in. Newest line first. */
-export function orderTexts(typedLines: string[]): Texts {
+export function orderTexts(typedLines: string[]): OrderTexts {
   for (const line of typedLines) {
     const { language, scriptStyle } = detectLanguageAndScript(line)
     if (language === 'Malayalam') return scriptStyle === 'malayalam_script' ? MALAYALAM : MANGLISH

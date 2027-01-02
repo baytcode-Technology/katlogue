@@ -18,16 +18,19 @@ import {
 import type { Store } from '../../stores/types/store.types.js'
 import type { WhatsAppConversation } from '../../whatsapp/types/whatsapp-chat.types.js'
 import { applyChatSrcToUrl } from '../lib/chat-src.js'
+import { bestPhoto, photoOfVariant, photoOption, valueOf } from '../lib/option-photos.js'
 import {
   ADDRESS_BUTTONS,
   asButtonsOrList,
   buyId,
+  clip,
   nextOptionChoice,
   optionsId,
   orderTexts,
   parseOrderTap,
   type OrderTexts,
   paymentButtons,
+  priceLabel,
   type ChatButton,
 } from '../lib/order-buttons.js'
 import { chatPayments, settleCheckout } from '../lib/settle-checkout.js'
@@ -41,14 +44,16 @@ import {
   type PendingCheckoutAddress,
 } from '../pending-checkout.js'
 import { changeWhatsAppPendingCheckout } from '../repositories/conversation-ai.repository.js'
-import { sendCategory, sendMenu } from './browse-buttons.service.js'
-import { getMatchImageUrl, getStoreHomeUrl, toMatch, type CatalogMatch } from './catalog-search.service.js'
-import { fetchRecentConversationHistory } from './conversation-history.service.js'
+import { photoWorks, sendCategory, sendMenu } from './browse-buttons.service.js'
+import { getStoreHomeUrl, toMatch, type CatalogMatch } from './catalog-search.service.js'
+import { fetchRecentConversationHistory, photosSeen } from './conversation-history.service.js'
 import { sendAutoReplyWhatsAppImage, sendAutoReplyWhatsAppText } from './send-auto-reply-whatsapp.service.js'
 import { orderDetails, sendCodSummary, sendPaymentRequest } from './whatsapp-chat-checkout.service.js'
 
 /** Name, address, city, district, state and PIN. */
 const ADDRESS_FIELDS = 6
+/** WhatsApp takes ten swipe cards, and ten rows in a list. */
+const MAX_CARDS = 10
 
 export type Chat = { store: Store; conversation: WhatsAppConversation }
 
@@ -75,6 +80,75 @@ export const sendTo = ({ store, conversation }: Chat) => ({
 const sellableOf = (product: Product, variants: ProductVariant[]) =>
   variants.filter((variant) => variant.is_active && isVariantSellable(product, variant))
 
+type Shown = NonNullable<Parameters<typeof sendAutoReplyWhatsAppText>[0]['shown']>
+
+/** A photo with text and buttons under it. Text alone when there is no photo, or it cannot be sent. */
+export async function sendPhotoOrText(
+  chat: Chat,
+  input: { photo: string | null; message: string; shown: Omit<Shown, 'photo'>; buttons?: ChatButton[] }
+): Promise<void> {
+  const target = { ...sendTo(chat), buttons: input.buttons }
+  const text = input.message.slice(0, 1000)
+  if (input.photo) {
+    try {
+      await sendAutoReplyWhatsAppImage({ ...target, imageUrl: input.photo, caption: text, shown: { ...input.shown, photo: input.photo } })
+      return
+    } catch (err) {
+      console.error('[order-buttons] photo failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  await sendAutoReplyWhatsAppText({ ...target, message: text, shown: input.shown })
+}
+
+/**
+ * One photo card per colour, so nobody picks a colour they have not seen. False when the shop
+ * has no two such photos that WhatsApp can show; nothing was sent then.
+ */
+export async function sendOptionPhotos(
+  chat: Chat,
+  product: Product,
+  variants: ProductVariant[],
+  message: string,
+  texts: OrderTexts
+): Promise<boolean> {
+  const choice = nextOptionChoice(product, sellableOf(product, variants), (amount) => formatMoney(amount, chat.store.currency), undefined, {
+    all: variants,
+  })
+  if (choice.kind !== 'photos') return false
+  const works = await Promise.all(choice.rows.map((row) => (row.photo ? photoWorks(row.photo) : false)))
+  const cards = choice.rows.filter((_, i) => works[i]).slice(0, MAX_CARDS)
+  if (cards.length < 2) return false
+  try {
+    await sendAutoReplyWhatsAppText({
+      ...sendTo(chat),
+      message: [message, `${product.name}\n${texts.swipePick(choice.what)}`].filter(Boolean).join('\n\n').slice(0, 1000),
+      cards: cards.map((row) => ({
+        photo: row.photo!,
+        text: clip(`${clip(row.title, 60)}\n${row.description}`, 160),
+        button: { id: row.id, title: texts.want },
+      })),
+      shownMany: cards.map((row) => ({
+        productId: Number(product.id),
+        variantId: row.only ? Number(row.variant.id) : null,
+        title: `${product.name} — ${row.title}`,
+        photo: row.photo,
+      })),
+    })
+  } catch (err) {
+    console.error('[order-buttons] colour cards failed:', err instanceof Error ? err.message : err)
+    return false
+  }
+  const rest = choice.rows.filter((row) => !cards.includes(row)).slice(0, MAX_CARDS)
+  if (rest.length > 0) {
+    await sendAutoReplyWhatsAppText({
+      ...sendTo(chat),
+      message: texts.alsoIn,
+      ...asButtonsOrList(rest.map(({ id, title, description }) => ({ id, title, description: description?.replace('\n', ' · ') })), choice.what),
+    })
+  }
+  return true
+}
+
 /**
  * A product photo with buttons to order it. Without a chosen option the buttons are the options.
  * `alone` is false when several products go out together, so each keeps its options behind one button.
@@ -85,9 +159,10 @@ export async function sendProductWithButtons(
   const { store, card, alone, texts } = chat
   const { product } = card
   const productId = Number(product.id)
-  const money = (amount: number) => formatMoney(amount, store.currency)
-  const sellable = sellableOf(product, card.activeVariants ?? [])
+  const variants = card.activeVariants ?? []
+  const sellable = sellableOf(product, variants)
   const orderThis = (variantId: number | null): ChatButton => ({ id: buyId(productId, variantId), title: texts.order })
+  if (alone && !card.variant && (await sendOptionPhotos(chat, product, variants, '', texts))) return
 
   let caption = chat.caption
   let buttons: ChatButton[] | undefined
@@ -100,59 +175,73 @@ export async function sendProductWithButtons(
   } else if (sellable.length === 0) {
     buttons = [orderThis(null)]
   } else {
-    const choice = nextOptionChoice(product, sellable, money)
+    const choice = nextOptionChoice(product, sellable, (amount) => formatMoney(amount, store.currency), undefined, { all: variants, photos: false })
     const ask = choice.kind === 'pick' ? asButtonsOrList(choice.rows, choice.what) : null
-    if (choice.kind === 'one') buttons = [orderThis(Number(choice.variant.id))]
-    else if (choice.kind === 'pick' && ask && 'buttons' in ask) {
+    if (choice.kind === 'one') {
+      buttons = [orderThis(Number(choice.variant.id))]
+      caption = `${caption}\n${choice.variant.name}`
+    } else if (choice.kind === 'pick' && ask && 'buttons' in ask) {
       buttons = ask.buttons
       caption = `${caption}\n\n${texts.pick(choice.what)}`
     } else if (!alone) buttons = [{ id: optionsId(productId), title: texts.chooseOptions }]
-    else after = () => sendOptions(chat, product, sellable, { variant: null, fixed: 0 }, texts)
-  }
-
-  const target = {
-    ...sendTo(chat),
-    shown: { productId, variantId: card.variant ? Number(card.variant.id) : null, title: product.name },
-  }
-  const imageUrl = getMatchImageUrl(card)
-  let delivered = false
-  if (imageUrl) {
-    try {
-      await sendAutoReplyWhatsAppImage({ ...target, imageUrl, caption: caption.slice(0, 1000), buttons })
-      delivered = true
-    } catch (err) {
-      console.error('[order-buttons] photo failed:', err instanceof Error ? err.message : err)
+    else if (choice.kind === 'pick' && ask) {
+      const message = [texts.pick(choice.what), choice.more ? texts.orType : ''].filter(Boolean).join('\n\n')
+      after = () => sendAutoReplyWhatsAppText({ ...sendTo(chat), message, ...ask })
     }
   }
-  if (!delivered) await sendAutoReplyWhatsAppText({ ...target, message: caption.slice(0, 1000), buttons })
+
+  await sendPhotoOrText(chat, {
+    photo: bestPhoto(product, variants, card.variant),
+    message: caption,
+    shown: { productId, variantId: card.variant ? Number(card.variant.id) : null, title: product.name },
+    buttons,
+  })
   await after?.()
 }
 
+/** The next thing to choose. Once a colour is chosen, its photo comes along with the sizes. */
 async function sendOptions(
   chat: Chat,
-  product: Product,
-  sellable: ProductVariant[],
+  found: { product: Product; variants: ProductVariant[]; sellable: ProductVariant[] },
   chosen: { variant: ProductVariant | null; fixed: number },
   texts: OrderTexts,
   note = ''
 ): Promise<void> {
-  const choice = nextOptionChoice(product, sellable, (amount) => formatMoney(amount, chat.store.currency), chosen)
+  const { product, variants, sellable } = found
+  const productId = Number(product.id)
+  const money = (amount: number) => formatMoney(amount, chat.store.currency)
   const say = (message: string, extra = {}) => sendAutoReplyWhatsAppText({ ...sendTo(chat), message, ...extra })
+  if (!chosen.variant && (await sendOptionPhotos(chat, product, variants, note, texts))) return
+
+  const choice = nextOptionChoice(product, sellable, money, chosen, { all: variants, photos: false })
   if (choice.kind === 'none') {
     // What they picked first has sold out since; start again with what is left.
     if (chosen.fixed > 0 && sellable.length > 0) {
-      return sendOptions(chat, product, sellable, { variant: null, fixed: 0 }, texts, note)
+      return sendOptions(chat, found, { variant: null, fixed: 0 }, texts, note)
     }
     return say(note || texts.gone)
   }
   if (choice.kind === 'one') {
-    const price = formatMoney(variantSellingPrice(product.base_price, choice.variant), chat.store.currency)
-    return say([note, `${product.name} — ${choice.variant.name}\n${price}`].filter(Boolean).join('\n\n'), {
-      buttons: [{ id: buyId(Number(product.id), Number(choice.variant.id)), title: texts.order }],
+    return sendPhotoOrText(chat, {
+      photo: bestPhoto(product, variants, choice.variant),
+      message: [note, `${product.name} — ${choice.variant.name}\n${priceLabel(product, [choice.variant], money)}`].filter(Boolean).join('\n\n'),
+      shown: { productId, variantId: Number(choice.variant.id), title: product.name },
+      buttons: [{ id: buyId(productId, Number(choice.variant.id)), title: texts.order }],
     })
   }
-  const message = [note, `${product.name}\n${texts.pick(choice.what)}`, choice.more ? texts.orType : ''].filter(Boolean).join('\n\n')
-  return say(message, asButtonsOrList(choice.rows, choice.what))
+  if (choice.kind !== 'pick') return
+  const name = photoOption(variants)
+  const value = chosen.variant && chosen.fixed > 0 && name ? valueOf(chosen.variant, name) : ''
+  const photo = value ? photoOfVariant(variants, chosen.variant!) : null
+  const heading = value ? `${product.name} — ${value}\n${priceLabel(product, choice.left, money)}` : product.name
+  const question = [texts.pick(choice.what), choice.more ? texts.orType : ''].filter(Boolean).join('\n\n')
+  const ask = asButtonsOrList(choice.rows, choice.what)
+  if (!photo) return say([note, `${heading}\n${question}`].filter(Boolean).join('\n\n'), ask)
+  const shown = { productId, variantId: null, title: `${product.name} — ${value}` }
+  if ('buttons' in ask) return sendPhotoOrText(chat, { photo, message: `${heading}\n\n${question}`, shown, buttons: ask.buttons })
+  // A list cannot carry a photo.
+  await sendPhotoOrText(chat, { photo, message: heading, shown })
+  return say(question, ask)
 }
 
 type Priced = CheckoutItem & { price: number }
@@ -182,7 +271,9 @@ async function goOn(
   chat: Chat,
   next: PendingCheckout,
   before: PendingCheckout | null,
-  texts: OrderTexts
+  texts: OrderTexts,
+  /** What they just chose, with its photo when they have not seen it yet. */
+  picked?: { photo: string | null; shown: Omit<Shown, 'photo'> }
 ): Promise<void> {
   const { store, conversation } = chat
   const to = sendTo(chat)
@@ -206,9 +297,12 @@ async function goOn(
     orderDetails({ checkout: withAddress ? ready : { address: null }, total, items }, store.currency)
 
   if (!method) {
-    const note = codRefused ? limit : ''
-    return say([note, details(false), texts.pay].filter(Boolean).join('\n\n'), paymentButtons(chatPayments(config, total)))
+    const question = picked ? `${texts.good} ${texts.pay}` : texts.pay
+    const message = [codRefused ? limit : '', details(false), question].filter(Boolean).join('\n\n')
+    const buttons = paymentButtons(chatPayments(config, total))
+    return picked?.photo ? sendPhotoOrText(chat, { ...picked, message, buttons }) : say(message, buttons)
   }
+  if (picked?.photo) await sendPhotoOrText(chat, { ...picked, message: details(false) })
   if (missing.length > 0) {
     if (ready.address && missing.length < ADDRESS_FIELDS) return say(texts.missing(missing.join(', ')))
     const last = await lastChatAddress(scope)
@@ -260,10 +354,10 @@ export async function handleOrderTap(chat: Chat & { button: string }): Promise<v
   const title = chosen ? `${product.name} — ${chosen.name}` : product.name
   if (hasVariants ? sellable.length === 0 : !isSimpleProductSellable(product)) return say(texts.soldOut(product.name))
   if (tap.kind === 'options') {
-    return sendOptions(chat, product, sellable, { variant: chosen, fixed: chosen ? tap.fixed : 0 }, texts)
+    return sendOptions(chat, found, { variant: chosen, fixed: chosen ? tap.fixed : 0 }, texts)
   }
   if (hasVariants && !sellable.some((row) => Number(row.id) === tap.variantId)) {
-    return sendOptions(chat, product, sellable, { variant: null, fixed: 0 }, texts, chosen ? texts.soldOut(title) : '')
+    return sendOptions(chat, found, { variant: null, fixed: 0 }, texts, chosen ? texts.soldOut(title) : '')
   }
 
   const pays = chatPayments(parseStoredPaymentConfig(store.payment_config))
@@ -291,6 +385,8 @@ export async function handleOrderTap(chat: Chat & { button: string }): Promise<v
       : [...list, item]
   if (items.length > MAX_CHECKOUT_ITEMS) return say(texts.tooMany)
   const [first, ...more] = items
+  const photo = bestPhoto(product, variants, chosen)
+  const shown = { productId: tap.productId, variantId: tap.variantId, title: product.name }
   return goOn(
     chat,
     {
@@ -302,7 +398,8 @@ export async function handleOrderTap(chat: Chat & { button: string }): Promise<v
       created_at: new Date().toISOString(),
     },
     open,
-    texts
+    texts,
+    { shown, photo: photo && !photosSeen(history).has(photo) ? photo : null }
   )
 }
 

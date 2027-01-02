@@ -42,6 +42,7 @@ import { orderIntent, paymentFacts } from './inbox-agent-tools.js'
 import { searchItems, searchWords, type CatalogItem } from './sales-agent-catalog.js'
 import { factProblems, hasEnglishSentence, plainMessage, wordingProblems } from './sales-agent-check.js'
 import { ALL_PRODUCTS, categoryGroups } from '../lib/browse.js'
+import { photoOfVariant, photoOption, photoShows, photosFor } from '../lib/option-photos.js'
 import { chatPayments, sameItems, settleCheckout } from '../lib/settle-checkout.js'
 import { buildSalesAgentPrompt, voiceNoteRules } from './sales-agent-prompt.js'
 
@@ -84,6 +85,8 @@ export type SalesAgentResult = {
   helpline: boolean
   /** Send the payment request, or the cash on delivery summary, for this checkout after the message. */
   payment: Payment | null
+  /** What they chose in this turn. */
+  picked: CatalogMatch[]
   /** Buttons to put under the message. */
   ask: SalesAgentAsk | null
   /** Send product cards with order buttons. */
@@ -257,6 +260,13 @@ const REPLY: LlmToolDefinition = {
 
 const MAX_SWIPE_CARDS = 10
 
+/** "photo kaanikku", "pic please", "image ayakk". */
+const PHOTO_ASK = /\b(?:photos?|phot+os?|fotos?|images?|pics?|pictures?)(?:inte|um|o)?\b|ഫോട്ടോ|ചിത്രം|फोटो|போட்டோ/i
+/** Nothing but "no" or "not there". */
+const NOT_THERE = /^[\s.,!?]*(?:no|illa+|illallo|kitt?i(?:yi)?lla|vannilla|ka+nunnilla|ഇല്ല|കിട്ടിയില്ല)[\s.,!?]*$/iu
+const CLEAR_CANCEL =
+  /\bcancel|\bve(?:h)?nda+\b|\bdo(?:n['’]?t| not) (?:want|need)|\bno(?:t)? (?:longer|interested|need)|\bstop\b|\bleave it\b|\bforget it\b|\bnahi+n? cha?hi|വേണ്ട|नहीं चाहिए|வேண்டாம்/i
+
 const REPLY_WITH_BUTTONS: LlmToolDefinition = {
   ...REPLY,
   parameters: {
@@ -327,17 +337,24 @@ function stockLeft(product: CatalogItem['product'], variant: ProductVariant | nu
   return shouldValidateProductStock(product) ? effectiveProductStockQty(product) : null
 }
 
-function describeLine(line: ConversationHistoryLine): Record<string, unknown> {
+type PhotoLabel = (shown: { productId: number; photo?: string }) => string | undefined
+
+function describeLine(line: ConversationHistoryLine, photoOf: PhotoLabel): Record<string, unknown> {
   if (line.role === 'customer') {
     const said = { customer: line.text, ...(line.voice ? { voice: true } : {}) }
     if (!line.repliedTo) return said
     const { role, text, shown } = line.repliedTo
-    return { ...said, repliedTo: describeLine({ role, text, shown }) }
+    return { ...said, repliedTo: describeLine({ role, text, shown }, photoOf) }
   }
-  if (line.shownMany) return { shop: line.text, cards: line.shownMany.map((row) => itemKey(row.productId, row.variantId).replace(/:$/, '')) }
+  if (line.shownMany) return { shop: line.text, cards: line.shownMany.map((row) => {
+    const photo = photoOf(row)
+    return `${itemKey(row.productId, row.variantId).replace(/:$/, '')}${photo ? ` (photo shows ${photo})` : ''}`
+  }) }
   if (!line.shown) return { shop: line.text }
+  const photo = photoOf(line.shown)
   return {
     shop: line.text,
+    ...(photo ? { photoShows: photo } : {}),
     card: line.shown.variantId ? `${line.shown.productId}:${line.shown.variantId}` : `${line.shown.productId}`,
   }
 }
@@ -401,6 +418,13 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   let helpline = false
   let payment: Payment | null = null
   let ask: SalesAgentAsk | null = null
+  let picked: CatalogMatch[] = []
+  let cancelQuestioned = false
+  let photoQuestioned = false
+  let unpicturedQuestioned = false
+  const askedBefore = history.filter((line) => line.role === 'customer').pop()?.text ?? ''
+  /** They ask for a photo, or say it did not come. */
+  const wantsPhoto = PHOTO_ASK.test(customerText) || (NOT_THERE.test(customerText) && PHOTO_ASK.test(askedBefore))
   let foundOrder = /\b[A-Z]{3}\d{2}-\d+\b/.test(shopSaid)
   let wordingChecked = false
   let helplineRefused = false
@@ -436,6 +460,8 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     }))
   }
 
+  const photoOf: PhotoLabel = (shown) => photoShows(byId.get(shown.productId)?.variants ?? [], shown.photo)
+
   function describe(item: CatalogItem) {
     const { product, variants } = item
     return {
@@ -451,6 +477,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         : { inStock: sellable(item, null) }),
       deliveryBusinessDays: product.delivery_business_days ?? undefined,
       restockNote: product.restock_note?.trim() || undefined,
+      photosFor: photosFor(variants),
       needsCustomerPhotos: (product.customer_photo_count ?? 0) > 0 || undefined,
     }
   }
@@ -809,6 +836,10 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
           error: `Not started. They said this in a voice note, which may be misheard. Send a reply that asks if this is right, with the card of each item attached and the pieces of each in digits: ${unconfirmed.map((item) => `${item.title} (${itemKey(item.product_id, item.variant_id)}) × ${item.quantity}`).join(', ')}. Do not ask for the address yet. When they say yes, call start_checkout.`,
         }
       }
+      picked = added.flatMap((item) => {
+        const found = resolveItem(item.product_id, item.variant_id)
+        return 'error' in found ? [] : [toCard(found.item, found.variant)]
+      })
       const [first, ...more] = items
       return putCheckout(
         {
@@ -865,12 +896,20 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     }
 
     if (chatCheckout && name === 'cancel_checkout') {
+      if (!cancelQuestioned && !CLEAR_CANCEL.test(customerText)) {
+        cancelQuestioned = true
+        return {
+          error:
+            'Not cancelled yet: their newest message does not clearly say they no longer want it. "no" or "illa" may only answer your last message, and "no, I want to order" means they want it. Answer what they need. Call this again only if they really drop the order.',
+        }
+      }
       if (!(await deps.clearCheckout())) {
         return { error: 'The payment is being turned into an order now. Use connect_helpline to cancel it.' }
       }
       checkout = null
       payment = null
       ask = null
+      picked = []
       return { ok: true, next: 'Nothing was ordered. Acknowledge it kindly.' }
     }
 
@@ -923,6 +962,21 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         checkoutOpen: checkout != null,
       })
     )
+    const unpictured = cards.find(
+      (card) => card.variant && photoOption(card.activeVariants ?? []) && !photoOfVariant(card.activeVariants ?? [], card.variant)
+    )
+    if (wantsPhoto && unpictured && !unpicturedQuestioned) {
+      unpicturedQuestioned = true
+      problems.push(
+        `There is no photo of ${unpictured.variant?.name}; its card shows the main photo, which may be another ${photoOption(unpictured.activeVariants ?? [])?.toLowerCase()}. Say honestly that there is no separate photo of it, and do not call the attached photo that. If your message already says so, send it again.`
+      )
+    }
+    if (!photoQuestioned && cards.length === 0 && !browse && wantsPhoto) {
+      photoQuestioned = true
+      problems.push(
+        'They seem to ask for a photo and you attached no card. If they want to see a product, attach the card of the exact option they mean, also when it was sent before or an order is open. If not, send the same reply again.'
+      )
+    }
     if (!wordingChecked) {
       wordingChecked = true
       // An address has no language of its own, but its labels look English.
@@ -961,10 +1015,10 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     if (state) facts.push(JSON.stringify(state))
     const user = [
       history.length > 0
-        ? `CHAT SO FAR, oldest first\n${history.map((line) => JSON.stringify(describeLine(line))).join('\n')}`
+        ? `CHAT SO FAR, oldest first\n${history.map((line) => JSON.stringify(describeLine(line, photoOf))).join('\n')}`
         : 'This is the start of the chat.',
       chatCheckout ? `OPEN CHECKOUT\n${state ? JSON.stringify(state) : 'none'}` : '',
-      `NEWEST CUSTOMER MESSAGES, answer these\n${input.newMessages.map((line) => JSON.stringify(describeLine({ ...line, role: 'customer' }))).join('\n')}`,
+      `NEWEST CUSTOMER MESSAGES, answer these\n${input.newMessages.map((line) => JSON.stringify(describeLine({ ...line, role: 'customer' }, photoOf))).join('\n')}`,
       input.welcomed
         ? 'The shop has just welcomed them with its name and website link. Do not greet, welcome or give the website link again; go straight to the answer.'
         : '',
@@ -1007,7 +1061,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   }
 
   const final = sent as { message: string; cards: CatalogMatch[]; browse: SalesAgentResult['browse'] } | null
-  return { message: final?.message ?? null, cards: final?.cards ?? [], helpline, payment, ask, cardButtons: buttonsOn, browse: final?.browse ?? null }
+  return { message: final?.message ?? null, cards: final?.cards ?? [], helpline, payment, picked, ask, cardButtons: buttonsOn, browse: final?.browse ?? null }
 }
 
 function logFailure(err: unknown): void {
@@ -1015,7 +1069,7 @@ function logFailure(err: unknown): void {
 }
 
 /** Name, price, every option the owner set, and the link. */
-export function salesCardCaption(card: CatalogMatch, currency: string): string {
+export function salesCardCaption(card: CatalogMatch, currency: string, link = true): string {
   const options = Object.entries(card.variant?.options ?? {})
     .filter(([, value]) => String(value ?? '').trim())
     .map(([key, value]) => `${key}: ${String(value).trim()}`)
@@ -1024,7 +1078,7 @@ export function salesCardCaption(card: CatalogMatch, currency: string): string {
   const prices = open.map((variant) => variantSellingPrice(card.product.base_price, variant))
   const lowest = prices.length > 0 ? Math.min(...prices) : card.price
   const price = `${prices.some((amount) => amount !== lowest) ? 'From ' : ''}${formatMoney(lowest, currency)}`
-  return [card.product.name, price, detail, '', card.url]
+  return [card.product.name, price, detail, ...(link ? ['', card.url] : [])]
     .filter((line, index) => line || index === 3)
     .join('\n')
 }

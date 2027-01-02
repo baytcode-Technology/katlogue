@@ -100,7 +100,7 @@ export type ConversationHistoryLine = {
   repliedTo?: {
     role: 'customer' | 'store'
     text: string
-    shown?: { productId: number; variantId: number | null; title: string } | null
+    shown?: { productId: number; variantId: number | null; title: string; photo?: string } | null
   }
   /** Type of an inbound photo, voice note, file, and so on. */
   media?: string
@@ -114,9 +114,9 @@ export type ConversationHistoryLine = {
   /** Written by a person in the shop, not by automatic replies. */
   staff?: boolean
   /** Product card this store message carried (inbox AI only). */
-  shown?: { productId: number; variantId: number | null; title: string } | null
+  shown?: { productId: number; variantId: number | null; title: string; photo?: string } | null
   /** Products sent together as cards to swipe. */
-  shownMany?: { productId: number; variantId: number | null; title: string }[]
+  shownMany?: { productId: number; variantId: number | null; title: string; photo?: string }[]
 }
 
 export type ParseCustomerIntentOptions = {

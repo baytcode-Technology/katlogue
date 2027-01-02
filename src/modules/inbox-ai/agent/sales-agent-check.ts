@@ -1,3 +1,4 @@
+import { readsAsEnglish } from '../../../shared/lib/detect-language-script.js'
 import type { CatalogMatch } from '../services/catalog-search.service.js'
 import { isHonestProductClosing } from '../services/build-localized-reply.service.js'
 
@@ -8,16 +9,6 @@ const ORDER_NUMBER = /\b[A-Z]{3}\d{2}-\d+\b/g
 const BOOKED_CLAIM = /\b(?:order\s+)?(?:book|confirm|place)\s+(?:cheythu|cheythath\w*|cheythit+und\w*|aayi|ayi|aakki)\b(?!\s*(?:illa|tharam))|\b(?:is|has been|have) (?:now )?booked\b|(?:^|[.!?]\s*)booked\b|['’]ve booked\b|\bbook (?:kar )?(?:kiya|kiye|diya|diye|ho gay[ae])\b/i
 const LINK = /https?:\/\/[^\s)]+/gi
 const INDIC_OR_ARABIC = /[\u0600-\u06FF\u0900-\u0DFF]/
-
-/** Small words that English sentences cannot avoid and other languages in English letters do not use. */
-const ENGLISH_GLUE =
-  /^(?:the|is|are|was|we|you|your|our|it|its|have|has|for|of|and|to|with|this|that|would|will|can|do|does|not|please|if|or|at|by|in|on|be|like|want|know)$/i
-
-export function readsAsEnglish(text: string): boolean {
-  const words = text.match(/[A-Za-z']+/g) ?? []
-  const glue = words.filter((word) => ENGLISH_GLUE.test(word)).length
-  return glue >= 3 && glue / words.length >= 0.25
-}
 
 /** Words only an English sentence has. Works on a reply that is mostly product names or a list of fields. */
 export function hasEnglishSentence(text: string): boolean {
@@ -94,6 +85,9 @@ export function factProblems(input: {
   }
   if (input.checkoutOpen && !input.knowsOrder && /\bcancell?ed\b|\bcancel (?:cheythu|aakki|aayi|kar diya|ho gaya)\b/i.test(input.message)) {
     problems.push('The checkout is still open. Call cancel_checkout first if the customer wants to stop.')
+  }
+  if (input.checkoutOpen && /\border\s+(?:ippol?\s+)?venda+\b(?!\s*(?:alle|\?))/i.test(input.message)) {
+    problems.push('The order is still open and they have not clearly dropped it. Do not say the order is not wanted.')
   }
   return problems
 }

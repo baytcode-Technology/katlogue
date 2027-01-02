@@ -19,6 +19,8 @@ import {
   splitNewMessages,
   type InboxAiChannel,
 } from './conversation-history.service.js'
+import { ADDRESS_BUTTONS, orderButtonsOn, parseOrderTap, paymentButtons, type ChatButton } from '../lib/order-buttons.js'
+import { addressLine, lastChatAddress, sendProductWithButtons } from './order-buttons.service.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 import { attachRepliedMessages, findChatLine } from './replied-message.service.js'
 import { sendAutoReplyInstagramText } from './send-auto-reply-instagram.service.js'
@@ -62,6 +64,9 @@ export function rememberPaymentPhoto(messageId: number): void {
 export function withMediaNote(line: ConversationHistoryLine): ConversationHistoryLine {
   if (line.id != null && checkedPaymentPhotos.has(line.id)) {
     return { ...line, settled: true, text: '[sent a payment screenshot; it was checked, see the next shop message]' }
+  }
+  if (line.button && parseOrderTap(line.button)) {
+    return { ...line, settled: true, text: `[tapped the button "${line.text}"; it was handled, see the next shop message]` }
   }
   if (line.button) {
     return isConfirmTap(line.button)
@@ -152,12 +157,13 @@ async function writeAndSend(
 
   const whatsapp = channel === 'whatsapp' && 'customer_wa_number' in conversation ? conversation : null
 
-  async function sendText(message: string): Promise<void> {
+  async function sendText(message: string, buttons?: ChatButton[]): Promise<void> {
     if (whatsapp) {
       await sendAutoReplyWhatsAppText({
         ...scope,
         customerWaNumber: whatsapp.customer_wa_number,
         message,
+        buttons,
       })
     } else if ('customer_ig_id' in conversation) {
       await sendAutoReplyInstagramText({
@@ -200,11 +206,13 @@ async function writeAndSend(
     conversationId,
     customerPhone: whatsapp?.customer_wa_number ?? null,
     welcomed: input.welcomed,
+    orderButtons: whatsapp !== null && orderButtonsOn(store.id),
     deps: {
       loadCatalog: () => loadCatalog(store.id),
       loadCheckout,
       saveCheckout: (checkout) => changeWhatsAppPendingCheckout({ ...scope, checkout }),
       clearCheckout: () => changeWhatsAppPendingCheckout({ ...scope, checkout: null }),
+      lastAddress: () => lastChatAddress(scope),
       findOrders: (intent) =>
         collectOrders({
           store,
@@ -225,11 +233,20 @@ async function writeAndSend(
       ].join('\n\n')
     )
   } else {
-    if (result.message) await sendText(result.message)
+    const { ask } = result
+    if (result.message && ask?.kind === 'payment') await sendText(result.message, paymentButtons(ask))
+    else if (result.message && ask?.kind === 'address') {
+      await sendText(`${result.message}\n\n${addressLine(ask.address)}`, ADDRESS_BUTTONS)
+    } else if (result.message) await sendText(result.message)
     else if (!result.payment) await sendText(HOLDING_LINE)
 
     for (const card of result.cards) {
       const caption = salesCardCaption(card, store.currency)
+      if (result.cardButtons && !ask && !result.payment && (card.product.customer_photo_count ?? 0) === 0) {
+        const typedLines = [...newMessages, ...[...history].reverse().filter((line) => line.role === 'customer')].map((line) => line.text)
+        await sendProductWithButtons({ store, conversation: whatsapp, card, caption, alone: result.cards.length === 1, typedLines })
+        continue
+      }
       const shown = {
         productId: Number(card.product.id),
         variantId: card.variant ? Number(card.variant.id) : null,

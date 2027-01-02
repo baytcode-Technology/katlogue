@@ -290,9 +290,29 @@ export function buildWebhookEventKey(change: ParsedWebhookChange): string | null
   return parts.sort().join('|')
 }
 
-/** Text, with up to three buttons the customer can tap. WhatsApp allows 1,024 characters with buttons. */
+type ReplyButtons = Array<{ id: string; title: string }>
+type OptionList = { button: string; rows: Array<{ id: string; title: string; description?: string }> }
+
+function interactiveMessage(input: { body: string; buttons?: ReplyButtons; list?: OptionList; imageId?: string }) {
+  return {
+    type: 'interactive',
+    interactive: {
+      type: input.list ? 'list' : 'button',
+      ...(input.imageId ? { header: { type: 'image', image: { id: input.imageId } } } : {}),
+      body: { text: input.body },
+      action: input.list
+        ? { button: input.list.button, sections: [{ rows: input.list.rows }] }
+        : { buttons: input.buttons?.map((reply) => ({ type: 'reply', reply })) },
+    },
+  }
+}
+
+/**
+ * Text, with up to three buttons or a list of up to ten rows the customer can tap.
+ * WhatsApp allows 1,024 characters with buttons.
+ */
 export async function sendTextMessage(
-  input: SendTextMessageInput & { buttons?: Array<{ id: string; title: string }> }
+  input: SendTextMessageInput & { buttons?: ReplyButtons; list?: OptionList }
 ): Promise<SendTextMessageResult> {
   const to = normalizeWhatsAppNumber(input.to)
   const message = input.message.trim()
@@ -307,15 +327,8 @@ export async function sendTextMessage(
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         to,
-        ...(input.buttons?.length
-          ? {
-              type: 'interactive',
-              interactive: {
-                type: 'button',
-                body: { text: message },
-                action: { buttons: input.buttons.map((reply) => ({ type: 'reply', reply })) },
-              },
-            }
+        ...(input.buttons?.length || input.list
+          ? interactiveMessage({ body: message, buttons: input.buttons, list: input.list })
           : { type: 'text', text: { preview_url: false, body: message } }),
       },
       { headers: authHeaders(input.credentials), timeout: 15_000 }
@@ -334,7 +347,7 @@ export async function sendTextMessage(
 }
 
 export async function sendMediaMessage(
-  input: SendMediaMessageInput
+  input: SendMediaMessageInput & { buttons?: ReplyButtons }
 ): Promise<SendTextMessageResult> {
   const to = normalizeWhatsAppNumber(input.to)
   const mediaId = input.mediaId.trim()
@@ -343,7 +356,14 @@ export async function sendMediaMessage(
   }
 
   let payload: Record<string, unknown>
-  if (input.type === 'image') {
+  if (input.type === 'image' && input.buttons?.length) {
+    payload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to,
+      ...interactiveMessage({ body: input.caption?.trim() || 'Photo', buttons: input.buttons, imageId: mediaId }),
+    }
+  } else if (input.type === 'image') {
     payload = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',

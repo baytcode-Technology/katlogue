@@ -22,7 +22,6 @@ import {
   MAX_CHECKOUT_ITEMS,
   mergeAddressDraft,
   missingAddressFields,
-  newConfirmId,
   type CheckoutItem,
   type PendingCheckout,
   type PendingCheckoutAddress,
@@ -42,6 +41,7 @@ import type {
 import { orderIntent, paymentFacts } from './inbox-agent-tools.js'
 import { searchItems, searchWords, type CatalogItem } from './sales-agent-catalog.js'
 import { factProblems, hasEnglishSentence, plainMessage, wordingProblems } from './sales-agent-check.js'
+import { chatPayments, sameItems, settleCheckout } from '../lib/settle-checkout.js'
 import { buildSalesAgentPrompt, voiceNoteRules } from './sales-agent-prompt.js'
 
 const MAX_ROUNDS = 8
@@ -65,10 +65,16 @@ export type SalesAgentDeps = {
   /** False when a payment is being turned into an order right now. */
   saveCheckout: (checkout: PendingCheckout) => Promise<boolean>
   clearCheckout: () => Promise<boolean>
+  /** Where this chat's last order went. */
+  lastAddress?: () => Promise<PendingCheckoutAddress | null>
   findOrders: (intent: ParsedCustomerIntent) => Promise<OrderWithDetails[]>
 }
 
 type Payment = { checkout: PendingCheckout; total: number; items: (CheckoutItem & { price: number })[] }
+
+export type SalesAgentAsk =
+  | { kind: 'payment'; upi: boolean; cod: boolean }
+  | { kind: 'address'; address: PendingCheckoutAddress }
 
 export type SalesAgentResult = {
   /** Null when no trustworthy reply could be written. */
@@ -77,6 +83,10 @@ export type SalesAgentResult = {
   helpline: boolean
   /** Send the payment request, or the cash on delivery summary, for this checkout after the message. */
   payment: Payment | null
+  /** Buttons to put under the message. */
+  ask: SalesAgentAsk | null
+  /** Send product cards with order buttons. */
+  cardButtons: boolean
 }
 
 export type SalesAgentInput = {
@@ -89,6 +99,8 @@ export type SalesAgentInput = {
   customerPhone: string | null
   /** The shop's welcome message goes out right before this reply. */
   welcomed?: boolean
+  /** The customer can order by tapping buttons under a product. */
+  orderButtons?: boolean
   deps: SalesAgentDeps
   completeWithTools?: LlmProvider['completeWithTools']
 }
@@ -240,6 +252,21 @@ const REPLY: LlmToolDefinition = {
   },
 }
 
+const REPLY_WITH_BUTTONS: LlmToolDefinition = {
+  ...REPLY,
+  parameters: {
+    ...REPLY.parameters,
+    properties: {
+      ...(REPLY.parameters as { properties: Record<string, unknown> }).properties,
+      cards: {
+        type: 'string',
+        description:
+          'Product cards to attach, separated by commas. productId:variantId such as "18:84" when the customer named that exact option. Otherwise productId alone such as "18": buttons under the card then let them pick. Empty for none.',
+      },
+    },
+  },
+}
+
 function textArg(args: Record<string, unknown>, key: string): string {
   const value = args[key]
   const text = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : ''
@@ -280,15 +307,6 @@ function missedMeasure(text: string, item: CatalogItem, picked: ProductVariant):
 
 function itemKey(productId: number, variantId: number | null): string {
   return `${productId}:${variantId ?? ''}`
-}
-
-function sameItems(a: PendingCheckout, b: PendingCheckout): boolean {
-  const list = (checkout: PendingCheckout) =>
-    checkoutItems(checkout)
-      .map((item) => `${itemKey(item.product_id, item.variant_id)}*${item.quantity}`)
-      .sort()
-      .join()
-  return list(a) === list(b)
 }
 
 /** Pieces that can be sold, or null when the shop does not count them. */
@@ -335,6 +353,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   const methods = toPublicPaymentMethods(paymentConfig)
   const paysInChat = Boolean(methods.upi.enabled && methods.upi.vpa?.trim())
   const codInChat = chatCheckout && chatCodAllowed(paymentConfig)
+  const buttonsOn = input.orderButtons === true && chatCheckout && (paysInChat || codInChat)
   const codMax = codInChat ? paymentConfig.cod?.chat_max_amount ?? null : null
   const codFact = `COD: available for an order in this chat${codMax == null ? '' : `, up to ${formatMoney(codMax, currency)}`}`
   const payFacts = codInChat ? paymentFacts(store).replace(/^COD: available.*$/m, codFact) : paymentFacts(store)
@@ -363,13 +382,14 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         ...(paysInChat ? [CHOOSE_PAYMENT] : []),
       ]
     : CHECKOUT
-  const tools = [SEARCH, ORDERS, HELPLINE, ...(chatCheckout ? checkoutTools : []), REPLY]
+  const tools = [SEARCH, ORDERS, HELPLINE, ...(chatCheckout ? checkoutTools : []), buttonsOn ? REPLY_WITH_BUTTONS : REPLY]
 
   let checkout = chatCheckout ? await deps.loadCheckout() : null
   const facts: string[] = []
   let sent: { message: string; cards: CatalogMatch[] } | null = null
   let helpline = false
   let payment: Payment | null = null
+  let ask: SalesAgentAsk | null = null
   let foundOrder = /\b[A-Z]{3}\d{2}-\d+\b/.test(shopSaid)
   let wordingChecked = false
   let helplineRefused = false
@@ -573,33 +593,13 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       const gone = checkoutItems(next).filter((item) => itemTotal(item) == null).map((item) => item.title)
       return { error: `No longer available: ${gone.join(', ')}. Tell them, and call start_checkout with the rest if they still want it.` }
     }
-    const codFits = codInChat && chatCodAllowed(paymentConfig, total)
     const codLimit = `Cash on delivery here is only for orders up to ${formatMoney(codMax ?? 0, currency)}; this one is ${formatMoney(total, currency)}.`
-    if (!codFits && !paysInChat) {
+    const settled = settleCheckout({ config: paymentConfig, next, before, total, phone: input.customerPhone ?? '' })
+    if (!settled) {
       return { orderOnWebsite: true, next: `${codLimit} Tell them, and that they can order it on the website. Attach the product card for its link.` }
     }
-    const codRefused = next.pay === 'cod' && !codFits
-    const pay = codRefused ? undefined : next.pay
-    const method = codFits && paysInChat ? pay : codRefused ? undefined : codFits ? 'cod' : 'upi'
-    const missing = missingAddressFields(next.address ?? emptyAddressDraft(input.customerPhone ?? ''))
-    const status =
-      missing.length > 0 ? 'need_address' : !method ? 'need_payment' : method === 'cod' ? 'awaiting_confirm' : 'awaiting_proof'
-    const { confirm_id: _id, confirm_total: _total, pay: _pay, ...rest } = next
-    /** The summary they already have shows exactly this order. */
-    const sameSummary =
-      status === 'awaiting_confirm' &&
-      before?.status === status &&
-      before.confirm_total === total &&
-      sameItems(before, next) &&
-      JSON.stringify(before.address) === JSON.stringify(next.address)
-    const ready: PendingCheckout = {
-      ...rest,
-      status,
-      ...(pay ? { pay } : {}),
-      ...(status === 'awaiting_confirm'
-        ? { confirm_id: (sameSummary && before?.confirm_id) || newConfirmId(), confirm_total: total }
-        : {}),
-    }
+    const { ready, missing, method, codRefused, sameSummary } = settled
+    const { status } = ready
     const askPay = codRefused
       ? `${codLimit} Tell them, and ask if UPI is fine.`
       : 'Ask if they want to pay now by UPI, or cash on delivery.'
@@ -607,6 +607,26 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       return { error: 'The last payment is being turned into an order now. Nothing can be changed.' }
     }
     checkout = ready
+    ask = null
+    if (buttonsOn && !method) {
+      payment = null
+      ask = { kind: 'payment', ...chatPayments(paymentConfig, total) }
+      return {
+        ...describeCheckout(ready),
+        next: `${codRefused ? `${codLimit} Tell them that. ` : ''}Buttons to choose how to pay are sent under your message. In one short line name the item and ask how they want to pay. Do not ask for the address yet.`,
+      }
+    }
+    if (buttonsOn && !ready.address) {
+      const last = await deps.lastAddress?.()
+      if (last) {
+        payment = null
+        ask = { kind: 'address', address: last }
+        return {
+          ...describeCheckout(ready),
+          next: 'The address of their last order is added under your message, with the buttons Same address and New address. In one short line name the item and ask if it goes to the same address. Do not write the address and do not ask for it.',
+        }
+      }
+    }
     if (missing.length > 0) {
       payment = null
       return {
@@ -821,6 +841,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         return { error: 'There is no checkout waiting for payment.' }
       }
       payment = toPayment(checkout, total)
+      ask = null
       return { ok: true, next: 'The payment request is sent right after your message.' }
     }
 
@@ -830,6 +851,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       }
       checkout = null
       payment = null
+      ask = null
       return { ok: true, next: 'Nothing was ordered. Acknowledge it kindly.' }
     }
 
@@ -852,6 +874,11 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     const problems: string[] = []
     for (const part of rawCards.split(',').map((row) => row.trim()).filter(Boolean).slice(0, MAX_CARDS)) {
       const [productId, variantId] = part.split(':').map(idArg)
+      const open = buttonsOn && !variantId && productId ? byId.get(productId) : undefined
+      if (open?.variants.some((variant) => isVariantSellable(open.product, variant))) {
+        cards.push(toCard(open, null))
+        continue
+      }
       const found = resolveItem(productId ?? null, variantId ?? null)
       if ('error' in found) problems.push(found.error)
       else cards.push(toCard(found.item, found.variant))
@@ -894,6 +921,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     shopFacts,
     chatCheckout,
     chatCod: codInChat ? (paysInChat ? 'with_upi' : 'only') : null,
+    orderButtons: buttonsOn,
   })
 
   async function attempt(complete: NonNullable<LlmProvider['completeWithTools']>): Promise<void> {
@@ -949,7 +977,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   }
 
   const final = sent as { message: string; cards: CatalogMatch[] } | null
-  return { message: final?.message ?? null, cards: final?.cards ?? [], helpline, payment }
+  return { message: final?.message ?? null, cards: final?.cards ?? [], helpline, payment, ask, cardButtons: buttonsOn }
 }
 
 function logFailure(err: unknown): void {
@@ -962,7 +990,11 @@ export function salesCardCaption(card: CatalogMatch, currency: string): string {
     .filter(([, value]) => String(value ?? '').trim())
     .map(([key, value]) => `${key}: ${String(value).trim()}`)
   const detail = options.length > 0 ? options.join(' | ') : card.variant?.name ?? ''
-  return [card.product.name, formatMoney(card.price, currency), detail, '', card.url]
+  const open = card.variant ? [] : (card.activeVariants ?? []).filter((variant) => isVariantSellable(card.product, variant))
+  const prices = open.map((variant) => variantSellingPrice(card.product.base_price, variant))
+  const lowest = prices.length > 0 ? Math.min(...prices) : card.price
+  const price = `${prices.some((amount) => amount !== lowest) ? 'From ' : ''}${formatMoney(lowest, currency)}`
+  return [card.product.name, price, detail, '', card.url]
     .filter((line, index) => line || index === 3)
     .join('\n')
 }

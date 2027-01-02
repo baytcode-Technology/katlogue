@@ -9,6 +9,8 @@ import {
   sendTextMessage,
 } from '../../whatsapp/services/whatsapp.service.js'
 
+import type { ChatButton, ChatList } from '../lib/order-buttons.js'
+
 export type InboxAiShownProduct = {
   productId: number
   variantId: number | null
@@ -21,7 +23,8 @@ export async function sendAutoReplyWhatsAppText(input: {
   customerWaNumber: string
   message: string
   shown?: InboxAiShownProduct | null
-  buttons?: Array<{ id: string; title: string }>
+  buttons?: ChatButton[]
+  list?: ChatList
 }): Promise<void> {
   const store = await storeRepository.findStoreById(input.storeId)
   if (!store || !isWhatsAppReadyForStore(store)) return
@@ -36,6 +39,7 @@ export async function sendAutoReplyWhatsAppText(input: {
     message,
     credentials,
     buttons: input.buttons,
+    list: input.list,
   })
 
   await recordOutboundWhatsAppMessage({
@@ -58,6 +62,7 @@ export async function sendAutoReplyWhatsAppImage(input: {
   imageUrl: string
   caption?: string
   shown?: InboxAiShownProduct | null
+  buttons?: ChatButton[]
 }): Promise<void> {
   const store = await storeRepository.findStoreById(input.storeId)
   if (!store || !isWhatsAppReadyForStore(store)) return
@@ -82,6 +87,7 @@ export async function sendAutoReplyWhatsAppImage(input: {
     type: 'image',
     mediaId: uploaded.mediaId,
     caption: input.caption,
+    buttons: input.buttons,
     credentials,
   })
 

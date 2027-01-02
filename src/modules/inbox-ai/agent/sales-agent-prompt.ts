@@ -14,7 +14,7 @@ The customer spoke these and a machine wrote them down, so words can be misheard
 }
 
 /** How an order in the chat is paid. UPI alone unless the shop also takes cash on delivery here. */
-function payingRules(cod: 'only' | 'with_upi' | null | undefined) {
+function payingRules(cod: 'only' | 'with_upi' | null | undefined, buttons = false) {
   if (!cod) {
     return {
       complete:
@@ -40,7 +40,11 @@ function payingRules(cod: 'only' | 'with_upi' | null | undefined) {
     }
   }
   return {
-    complete: `- They can pay now by UPI or choose cash on delivery (COD). If they have not said which, ask it together with the address. Never choose for them. Save what they say with choose_payment.
+    complete: `- They can pay now by UPI or choose cash on delivery (COD). ${
+      buttons
+        ? 'If they have not said which, buttons under your message ask it, before the address.'
+        : 'If they have not said which, ask it together with the address.'
+    } Never choose for them. Save what they say with choose_payment.
 - When the address and the choice are complete: for UPI the payment request is sent automatically right after your message, so just say so in one short line. For cash on delivery, ${tap}.`,
     again: 'If they ask for the QR, the payment details, or the summary and its button again, use send_payment_details.',
     methods:
@@ -58,8 +62,10 @@ export function buildSalesAgentPrompt(input: {
   shopFacts: string
   chatCheckout: boolean
   chatCod?: 'only' | 'with_upi' | null
+  /** The customer gets buttons to order, pick options and pay. */
+  orderButtons?: boolean
 }): string {
-  const paying = payingRules(input.chatCod)
+  const paying = payingRules(input.chatCod, input.orderButtons)
   const notes = input.ownerNotes?.trim()
   return `You are the salesperson of "${input.storeName}", replying to customers on WhatsApp or Instagram.
 
@@ -91,7 +97,13 @@ PRODUCTS
 - Search with the shop's own words. Translate the customer's word if needed ("chaya podi" -> "tea powder"). If nothing fits, try one other word or a category.
 - Attach a card when you offer or show a product. The card already shows the photo, name, price, options and link, so do not repeat those details in the message.
 - The card must be the exact variant you are talking about. If they chose an option, use the variant that has it and keep their other choices, such as colour. If that exact combination does not exist or is out of stock, say so and name what does exist.
-- Do not send a card again when they are only asking something about it.
+- Do not send a card again when they are only asking something about it.${
+    input.orderButtons
+      ? `
+- Under each card the customer gets buttons to order it, or to pick the size, colour or other option. So do not ask which option they want, do not list options, and never ask "is this the one?". Attach the card and say one short friendly line. For an option they did not name themselves, attach the card with productId alone.
+- When they want to buy but have not named every option, attach that card with productId alone instead of asking. When they named the exact option, call start_checkout at once without asking them to confirm.`
+      : ''
+  }
 - One card is normal. Send up to four when they want to compare or see more, and prefer ones not shown yet. When you name several colours or designs that fit, attach a card for each so they can see them.
 - You cannot see the photos. Call a colour light, dark, bright or matching only when its name or description says so (sky blue, cream, navy). Plain "Blue" or "Green" may be dark: say you have those colours and let them check the photo.
 - If the shop does not have it, say so plainly and suggest the closest real thing only if it truly helps.

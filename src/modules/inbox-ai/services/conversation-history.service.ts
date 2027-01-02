@@ -2,6 +2,7 @@ import * as instagramChatRepository from '../../instagram/repositories/instagram
 import * as whatsappChatRepository from '../../whatsapp/repositories/whatsapp-chat.repository.js'
 import type { InstagramMessage } from '../../instagram/types/instagram-chat.types.js'
 import type { WhatsAppMessage } from '../../whatsapp/types/whatsapp-chat.types.js'
+import { parseOrderTap } from '../lib/order-buttons.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 
 /** Enough of this visit to still see the last product card after a few size replies. */
@@ -75,10 +76,13 @@ export function toHistoryLine(m: WhatsAppMessage | InstagramMessage): Conversati
   return shown ? { ...line, shown } : line
 }
 
-/** Id of the button under our order summary that this message is a tap on. */
+/** Id of the order button or list row of ours that this message is a tap on. */
 export function tappedOrderButton(raw: unknown): string | null {
-  const id = (raw as { interactive?: { button_reply?: { id?: unknown } } } | null)?.interactive?.button_reply?.id
-  return typeof id === 'string' && id.startsWith('cod_') ? id : null
+  const payload = raw as {
+    interactive?: { button_reply?: { id?: unknown }; list_reply?: { id?: unknown } }
+  } | null
+  const id = payload?.interactive?.button_reply?.id ?? payload?.interactive?.list_reply?.id
+  return typeof id === 'string' && (id.startsWith('cod_') || parseOrderTap(id)) ? id : null
 }
 
 /** Set by WhatsApp (context.id) and Instagram (message.reply_to.mid) when a customer replies to a message. */

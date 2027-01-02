@@ -113,8 +113,11 @@ export async function replyWithSalesAgent(input: {
   text: string
   /** The shop's welcome message goes out right before this reply. */
   welcomed?: boolean
-  /** Runs once, right before the first message goes out. False when the reply must not be sent. */
-  beforeSend: () => Promise<boolean>
+  /**
+   * Runs once, right before the first message goes out. False when the reply must not be sent.
+   * A text is a notice to put at the end of that first message.
+   */
+  beforeSend: () => Promise<boolean | string>
 }): Promise<SalesAgentTurnOutcome> {
   const key = `${input.channel}:${input.store.id}:${input.conversation.id}`
   const answeredBefore = answeredUpTo.get(key)
@@ -229,12 +232,14 @@ async function writeAndSend(
     },
   })
 
-  if (!(await input.beforeSend())) return 'skipped'
+  const go = await input.beforeSend()
+  if (!go) return 'skipped'
+  const notice = typeof go === 'string' ? go : ''
 
   if (!whatsapp) {
     await sendText(
       [
-        result.message ?? HOLDING_LINE,
+        [result.message ?? HOLDING_LINE, notice].filter(Boolean).join('\n\n'),
         ...result.cards.map((card) => salesCardCaption(card, store.currency)),
       ].join('\n\n')
     )
@@ -252,7 +257,10 @@ async function writeAndSend(
     const host = getStoreHomeUrl(store).replace(/^https?:\/\//, '')
     const linkGiven = history.some((line) => line.role === 'store' && line.text.includes(host)) || result.message?.includes(host)
     const site = withButtons && !linkGiven && (browse || cards.length > 0) ? siteLine(chat, texts) : ''
-    const opening = [result.message, site].filter(Boolean).join('\n\n')
+    const tail = [site, notice].filter(Boolean).join('\n\n')
+    const opening = [result.message, tail].filter(Boolean).join('\n\n')
+    // One message: their line, then the summary or the payment details.
+    const together = Boolean(result.payment && result.message && result.cardButtons && !ask && !browse && cards.length === 0)
     let said = false
     // They named the exact option: let them see it before they pay, unless they already have.
     const seen = photosSeen(history)
@@ -277,18 +285,19 @@ async function writeAndSend(
       said = left.length < rows.length
       cards = cards.filter((_, i) => left.includes(rows[i]))
     } else if (result.message && withButtons && cards.length === 1 && !cards[0].variant && !(cards[0].product.customer_photo_count ?? 0)) {
-      said = await sendOptionPhotos(chat, cards[0].product, cards[0].activeVariants ?? [], result.message, texts, site)
+      said = await sendOptionPhotos(chat, cards[0].product, cards[0].activeVariants ?? [], result.message, texts, tail)
       if (said) cards = []
     } else if (result.message && unseen && ask?.kind === 'payment') {
-      await sendPhotoOrText(chat, { ...unseen, message: result.message, buttons: paymentButtons(ask) })
+      await sendPhotoOrText(chat, { ...unseen, message: opening, buttons: paymentButtons(ask) })
       said = true
     } else if (unseen) await sendPhotoOrText(chat, { ...unseen, message: unseen.caption })
     if (said) progress.sent = true
-    else if (result.message && ask?.kind === 'payment') await sendText(result.message, paymentButtons(ask))
+    else if (together) progress.sent = true
+    else if (result.message && ask?.kind === 'payment') await sendText(opening, paymentButtons(ask))
     else if (result.message && ask?.kind === 'address') {
-      await sendText(`${result.message}\n\n${addressLine(ask.address)}`, ADDRESS_BUTTONS)
-    } else if (result.message) await sendText(result.message)
-    else if (!result.payment) await sendText(HOLDING_LINE)
+      await sendText([result.message, addressLine(ask.address), notice].filter(Boolean).join('\n\n'), ADDRESS_BUTTONS)
+    } else if (result.message) await sendText(opening)
+    else if (!result.payment) await sendText([HOLDING_LINE, notice].filter(Boolean).join('\n\n'))
 
     for (const card of cards) {
       const buttonCard = withButtons && (card.product.customer_photo_count ?? 0) === 0
@@ -320,8 +329,8 @@ async function writeAndSend(
       const { checkout, total } = result.payment
       const details = orderDetails(result.payment, store.currency)
       const request = { store, conversationId, to: whatsapp.customer_wa_number, total, details }
-      if (checkout.confirm_id) await sendCodSummary({ ...request, confirmId: checkout.confirm_id })
-      else await sendPaymentRequest(request)
+      if (checkout.confirm_id) await sendCodSummary({ ...request, confirmId: checkout.confirm_id, note: together ? opening : undefined })
+      else await sendPaymentRequest(together ? { ...request, details: `${opening}\n\n${details}` } : request)
     }
   }
 

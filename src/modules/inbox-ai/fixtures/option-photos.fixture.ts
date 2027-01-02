@@ -157,6 +157,7 @@ await test('few sizes fit under the photo itself', async () => {
   await tap('opt:21::0')
   await tap(standIn.sent[0].buttons[1].id)
   assert.equal(last().kind, 'photo')
+  assert.match(last().text, /^Which size would you like\?\n\nPrinted Black T-Shirt — Black\n₹368$/)
   assert.deepEqual(labels(), ['S', 'M'])
 })
 

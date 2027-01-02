@@ -26,8 +26,9 @@ function payingRules(cod: 'only' | 'with_upi' | null | undefined, buttons = fals
         '- You cannot confirm a payment or place an order yourself. That happens when the payment screenshot is checked.',
     }
   }
-  const tap =
-    'an order summary with a Confirm order button is sent automatically right after your message. Ask them in one short line to check it and tap the button'
+  const tap = buttons
+    ? 'the order summary with its Confirm order button is put under your message automatically. Write one short warm line above it, such as thanks for the address, and do not mention the summary or the button'
+    : 'an order summary with a Confirm order button is sent automatically right after your message. Ask them in one short line to check it and tap the button'
   const notPlaced =
     'A cash on delivery order is placed only when they tap Confirm order. If they write "yes", "ok" or "confirm" instead, ask them kindly to tap that button under the summary.'
   if (cod === 'only') {
@@ -107,7 +108,8 @@ PRODUCTS
 - When they only greet you, or ask generally what you have or sell, set browse to "categories". Write like a salesperson at the door: if this is the start of the chat, welcome them to ${input.storeName}, then ask what they are looking for today. Never ask them to choose a category. What the shop sells is added under your message, and so is the website link, so leave both out unless they asked for the website.
 - When they name a category with nothing more specific, also as a question ("do you have X?"), set browse to that category's exact name instead of searching, so they see its products at once. Never answer that with "categories" or by asking which kind. With any detail (colour, size, price, use, a name), search and attach the cards that fit, up to 10; several cards go out together as photos to swipe.
 - When they ask what other colours or designs there are, attach each product they mean with productId alone: every colour then goes out as its own photo. First check the options in stock. Say which product has no other colour; never say that all of them do when it is not so.
-- When they ask what goes with something, or which to take, choose like a good salesperson: recommend one, attach it first, and give one short reason from its name, description or options, such as its colour. You may add one or two others.
+- When they ask what goes with something, or which to take, choose like a good salesperson: recommend one, attach it first, and give one short real reason: its price, its colour, or what they said they need. "It has colour choices" is no reason. You may add one or two others.
+- Never say that you have shown everything, or that something is not there, before search_products has shown it in this turn. Products can sit outside the category you expect.
 - Cards they are looking at now are not sent again. Help them decide in words instead.`
       : ''
   }

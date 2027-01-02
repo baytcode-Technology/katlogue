@@ -188,7 +188,8 @@ export async function sendProductWithButtons(
       caption = `${caption}\n${choice.variant.name}`
     } else if (choice.kind === 'pick' && ask && 'buttons' in ask) {
       buttons = ask.buttons
-      caption = `${caption}\n\n${texts.pick(choice.what)}`
+      // WhatsApp may fold long text under a photo, so the question comes first.
+      caption = `${texts.pick(choice.what)}\n\n${caption}`
     } else if (!alone) buttons = [{ id: optionsId(productId), title: texts.chooseOptions }]
     else if (choice.kind === 'pick' && ask) {
       const message = [texts.pick(choice.what), choice.more ? texts.orType : ''].filter(Boolean).join('\n\n')
@@ -244,7 +245,7 @@ async function sendOptions(
   const ask = asButtonsOrList(choice.rows, choice.what)
   if (!photo) return say([note, `${heading}\n${question}`].filter(Boolean).join('\n\n'), ask)
   const shown = { productId, variantId: null, title: `${product.name} — ${value}` }
-  if ('buttons' in ask) return sendPhotoOrText(chat, { photo, message: `${heading}\n\n${question}`, shown, buttons: ask.buttons })
+  if ('buttons' in ask) return sendPhotoOrText(chat, { photo, message: `${question}\n\n${heading}`, shown, buttons: ask.buttons })
   // A list cannot carry a photo.
   await sendPhotoOrText(chat, { photo, message: heading, shown })
   return say(question, ask)
@@ -307,7 +308,8 @@ async function goOn(
     const addressKnown = missing.length === 0
     const message = [codRefused ? limit : '', details(addressKnown), question].filter(Boolean).join('\n\n')
     const buttons = [...paymentButtons(chatPayments(config, total)), ...(addressKnown ? [NEW_ADDRESS_BUTTON] : [])]
-    return picked?.photo ? sendPhotoOrText(chat, { ...picked, message, buttons }) : say(message, buttons)
+    const under = [codRefused ? limit : '', question, details(addressKnown)].filter(Boolean).join('\n\n')
+    return picked?.photo ? sendPhotoOrText(chat, { ...picked, message: under, buttons }) : say(message, buttons)
   }
   if (picked?.photo) await sendPhotoOrText(chat, { ...picked, message: details(false) })
   if (missing.length > 0) {

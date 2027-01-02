@@ -12,16 +12,18 @@ import {
   clearWhatsAppPendingCheckout,
 } from '../repositories/conversation-ai.repository.js'
 import { collectOrders } from './build-order-reply.service.js'
-import { getMatchImageUrl } from './catalog-search.service.js'
+import type { CatalogMatch } from './catalog-search.service.js'
+import { bestPhoto } from '../lib/option-photos.js'
 import {
   fetchRecentConversationHistory,
   filterSessionHistory,
   splitNewMessages,
   type InboxAiChannel,
+  photosSeen,
 } from './conversation-history.service.js'
 import { ADDRESS_BUTTONS, orderButtonsOn, orderTexts, parseOrderTap, paymentButtons, type ChatButton } from '../lib/order-buttons.js'
 import { sendCategory, sendMenu, sendProductCards } from './browse-buttons.service.js'
-import { addressLine, lastChatAddress, sendProductWithButtons } from './order-buttons.service.js'
+import { addressLine, lastChatAddress, sendOptionPhotos, sendPhotoOrText, sendProductWithButtons } from './order-buttons.service.js'
 import type { ConversationHistoryLine } from './parse-customer-intent.service.js'
 import { attachRepliedMessages, findChatLine } from './replied-message.service.js'
 import { sendAutoReplyInstagramText } from './send-auto-reply-instagram.service.js'
@@ -239,8 +241,20 @@ async function writeAndSend(
     const customerLines = [...newMessages].reverse().concat([...history].reverse().filter((line) => line.role === 'customer'))
     const texts = orderTexts(customerLines.map((line) => line.text))
     const withButtons = result.cardButtons && !ask && !result.payment
-    let cards = result.cards
+    // What they just ordered is shown with the payment question, not after it.
+    const justPicked = (card: CatalogMatch) =>
+      result.cardButtons && !withButtons && result.picked.some((row) => row.product.id === card.product.id && row.variant?.id === card.variant?.id)
+    let cards = result.cards.filter((card) => !justPicked(card))
     let said = false
+    // They named the exact option: let them see it before they pay, unless they already have.
+    const seen = photosSeen(history)
+    const unseen = result.cardButtons && cards.length === 0
+      ? result.picked.flatMap((card) => {
+          const photo = bestPhoto(card.product, card.activeVariants ?? [], card.variant)
+          const shown = { productId: Number(card.product.id), variantId: card.variant ? Number(card.variant.id) : null, title: card.product.name }
+          return photo && !seen.has(photo) ? [{ photo, shown, caption: salesCardCaption(card, store.currency, false) }] : []
+        })[0]
+      : undefined
     if (result.message && browse) {
       if (browse.category) {
         await sendCategory(chat, browse.category, 0, texts, result.message)
@@ -254,7 +268,13 @@ async function writeAndSend(
       const left = await sendProductCards(chat, rows, result.message, texts)
       said = left.length < rows.length
       cards = cards.filter((_, i) => left.includes(rows[i]))
-    }
+    } else if (result.message && withButtons && cards.length === 1 && !cards[0].variant && !(cards[0].product.customer_photo_count ?? 0)) {
+      said = await sendOptionPhotos(chat, cards[0].product, cards[0].activeVariants ?? [], result.message, texts)
+      if (said) cards = []
+    } else if (result.message && unseen && ask?.kind === 'payment') {
+      await sendPhotoOrText(chat, { ...unseen, message: result.message, buttons: paymentButtons(ask) })
+      said = true
+    } else if (unseen) await sendPhotoOrText(chat, { ...unseen, message: unseen.caption })
     if (said) progress.sent = true
     else if (result.message && ask?.kind === 'payment') await sendText(result.message, paymentButtons(ask))
     else if (result.message && ask?.kind === 'address') {
@@ -263,8 +283,9 @@ async function writeAndSend(
     else if (!result.payment) await sendText(HOLDING_LINE)
 
     for (const card of cards) {
-      const caption = salesCardCaption(card, store.currency)
-      if (withButtons && (card.product.customer_photo_count ?? 0) === 0) {
+      const buttonCard = withButtons && (card.product.customer_photo_count ?? 0) === 0
+      const caption = salesCardCaption(card, store.currency, !buttonCard)
+      if (buttonCard) {
         await sendProductWithButtons({ ...chat, card, caption, alone: result.cards.length === 1, texts })
         continue
       }
@@ -274,11 +295,11 @@ async function writeAndSend(
         title: card.product.name,
       }
       const target = { ...scope, customerWaNumber: whatsapp.customer_wa_number, shown }
-      const imageUrl = getMatchImageUrl(card)
+      const imageUrl = bestPhoto(card.product, card.activeVariants ?? [], card.variant)
       let delivered = false
       if (imageUrl) {
         try {
-          await sendAutoReplyWhatsAppImage({ ...target, imageUrl, caption: caption.slice(0, 1000) })
+          await sendAutoReplyWhatsAppImage({ ...target, shown: { ...shown, photo: imageUrl }, imageUrl, caption: caption.slice(0, 1000) })
           delivered = true
         } catch (err) {
           console.error('[sales-agent] card photo failed:', err instanceof Error ? err.message : err)

@@ -117,7 +117,15 @@ function shownFromPayload(raw: unknown): ConversationHistoryLine['shown'] {
     productId,
     variantId: Number.isInteger(variantId) ? variantId : null,
     title: typeof payload.productTitle === 'string' ? payload.productTitle : '',
+    ...(typeof payload.photo === 'string' && payload.photo ? { photo: payload.photo } : {}),
   }
+}
+
+/** Every product photo the customer has been sent in these lines. */
+export function photosSeen(lines: ConversationHistoryLine[]): Set<string> {
+  return new Set(
+    lines.flatMap((line) => [line.shown, ...(line.shownMany ?? [])]).flatMap((shown) => (shown?.photo ? [shown.photo] : []))
+  )
 }
 
 export type ShownProduct = NonNullable<ConversationHistoryLine['shown']> & {

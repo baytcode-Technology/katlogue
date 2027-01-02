@@ -1,7 +1,9 @@
-import { detectLanguageAndScript } from '../../../shared/lib/detect-language-script.js'
+import { detectLanguageAndScript, readsAsEnglish } from '../../../shared/lib/detect-language-script.js'
 import { variantSellingPrice } from '../../products/lib/variant-price.js'
 import type { Product } from '../../products/types/product.types.js'
 import type { ProductVariant } from '../../products/types/product-variant.types.js'
+
+import { photoOfVariant, photoOption, valueOf } from './option-photos.js'
 
 /** WhatsApp limits. */
 const MAX_BUTTONS = 3
@@ -58,28 +60,45 @@ export function parseOrderTap(id: string): OrderTap | null {
 }
 
 export const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`)
-const valueOf = (variant: ProductVariant, key: string) => String(variant.options?.[key] ?? '').trim()
 
-/** Colour and the like first, size last: a size is only useful once the rest is known. */
+/** What the photos show first, size last: a size is only useful once the rest is known. */
 function optionNames(variants: ProductVariant[]): string[] {
   const names = [...new Set(variants.flatMap((variant) => Object.keys(variant.options ?? {})))]
-  const size = (name: string) => (/size/i.test(name) ? 1 : 0)
-  return names.sort((a, b) => size(a) - size(b))
+  const photo = photoOption(variants)
+  const rank = (name: string) => (name === photo ? 0 : /size/i.test(name) ? 2 : 1)
+  return names.sort((a, b) => rank(a) - rank(b))
 }
 
+export type OptionRow = ChatButton & { description?: string }
+export type PhotoRow = OptionRow & { photo: string | null; variant: ProductVariant; only: boolean }
 export type OptionChoice =
   | { kind: 'none' }
   | { kind: 'one'; variant: ProductVariant }
-  | { kind: 'pick'; what: string; rows: Array<ChatButton & { description?: string }>; more: boolean }
+  /** One card per colour, or whatever the photos show. */
+  | { kind: 'photos'; what: string; rows: PhotoRow[] }
+  | { kind: 'pick'; what: string; rows: OptionRow[]; more: boolean; left: ProductVariant[] }
 
-/** What to ask next. One question when everything fits in one list, else one option name at a time. */
+export function priceLabel(
+  product: Pick<Product, 'base_price'>,
+  variants: ProductVariant[],
+  money: (amount: number) => string
+): string {
+  const prices = variants.map((variant) => variantSellingPrice(product.base_price, variant))
+  const lowest = prices.length > 0 ? Math.min(...prices) : product.base_price
+  return `${prices.some((price) => price !== lowest) ? 'From ' : ''}${money(lowest)}`
+}
+
+/** What to ask next. Photos first, then one question when everything fits in one list, else one option at a time. */
 export function nextOptionChoice(
   product: Pick<Product, 'id' | 'base_price'>,
   sellable: ProductVariant[],
   money: (amount: number) => string,
-  chosen: { variant: ProductVariant | null; fixed: number } = { variant: null, fixed: 0 }
+  chosen: { variant: ProductVariant | null; fixed: number } = { variant: null, fixed: 0 },
+  /** `all` holds the sold out ones too, so an option keeps its place while stock changes. */
+  options: { all?: ProductVariant[]; photos?: boolean } = {}
 ): OptionChoice {
-  const names = optionNames(chosen.variant ? [...sellable, chosen.variant] : sellable)
+  const all = options.all ?? sellable
+  const names = optionNames(chosen.variant ? [...all, chosen.variant] : all)
   const fixed = chosen.variant ? names.slice(0, chosen.fixed) : []
   const left = sellable.filter((variant) =>
     fixed.every((name) => valueOf(variant, name).toLowerCase() === valueOf(chosen.variant!, name).toLowerCase())
@@ -88,8 +107,35 @@ export function nextOptionChoice(
   if (left.length === 1) return { kind: 'one', variant: left[0] }
 
   const open = names.slice(fixed.length)
-  const price = (variant: ProductVariant) => money(variantSellingPrice(product.base_price, variant))
-  const next = open.find((name) => new Set(left.map((variant) => valueOf(variant, name).toLowerCase())).size > 1)
+  const groupBy = (name: string) => {
+    const groups = new Map<string, ProductVariant[]>()
+    for (const variant of left) {
+      const value = valueOf(variant, name).toLowerCase()
+      groups.set(value, [...(groups.get(value) ?? []), variant])
+    }
+    return [...groups.values()]
+  }
+  const optId = (variant: ProductVariant, name: string) => `opt:${product.id}:${variant.id}:${names.indexOf(name) + 1}`
+
+  const pictured = options.photos === false ? null : photoOption(all)
+  if (pictured && open[0] === pictured) {
+    const groups = groupBy(pictured)
+    const rest = open.slice(1)
+    const rows = groups.map((group): PhotoRow => {
+      const values = rest.length === 1 ? [...new Set(group.map((variant) => valueOf(variant, rest[0])).filter(Boolean))] : []
+      return {
+        id: group.length === 1 ? buyId(Number(product.id), Number(group[0].id)) : optId(group[0], pictured),
+        title: valueOf(group[0], pictured) || 'Other',
+        description: [priceLabel(product, group, money), values.length > 0 ? `${rest[0]}: ${values.join(', ')}` : ''].filter(Boolean).join('\n'),
+        photo: photoOfVariant(all, group[0]),
+        variant: group[0],
+        only: group.length === 1,
+      }
+    })
+    if (rows.filter((row) => row.photo).length > 1) return { kind: 'photos', what: pictured.toLowerCase(), rows }
+  }
+
+  const next = open.find((name) => groupBy(name).length > 1)
   if (left.length <= MAX_ROWS || !next || open.length === 1) {
     return {
       kind: 'pick',
@@ -97,24 +143,19 @@ export function nextOptionChoice(
       rows: left.slice(0, MAX_ROWS).map((variant) => ({
         id: buyId(Number(product.id), Number(variant.id)),
         title: open.map((name) => valueOf(variant, name)).filter(Boolean).join(' / ') || variant.name,
-        description: price(variant),
+        description: priceLabel(product, [variant], money),
       })),
       more: left.length > MAX_ROWS,
+      left,
     }
   }
-  const groups = new Map<string, ProductVariant>()
-  for (const variant of left) {
-    const key = valueOf(variant, next).toLowerCase()
-    if (!groups.has(key)) groups.set(key, variant)
-  }
+  const groups = groupBy(next)
   return {
     kind: 'pick',
     what: next.toLowerCase(),
-    rows: [...groups.values()].slice(0, MAX_ROWS).map((variant) => ({
-      id: `opt:${product.id}:${variant.id}:${names.indexOf(next) + 1}`,
-      title: valueOf(variant, next) || 'Other',
-    })),
-    more: groups.size > MAX_ROWS,
+    rows: groups.slice(0, MAX_ROWS).map(([variant]) => ({ id: optId(variant, next), title: valueOf(variant, next) || 'Other' })),
+    more: groups.length > MAX_ROWS,
+    left,
   }
 }
 
@@ -157,7 +198,10 @@ const EN = {
   swipe: 'Swipe to see them all, and tap the one you like.',
   emptyCategory: 'Nothing is left there right now. Please pick another one, or just type what you want.',
   moreProducts: (url: string) => `There is more. You can also see everything with photos on our website:\n${url}`,
-  pick: (what: string) => `Please choose your ${what}.`,
+  pick: (what: string) => (what === 'option' ? 'Which one would you like?' : `Which ${what} would you like?`),
+  swipePick: (what: string) => `Which ${what} do you like? Swipe to see each one.`,
+  alsoIn: 'We also have these:',
+  good: 'Good choice!',
   orType: 'Not in the list? Just type the one you want.',
   pay: 'How would you like to pay?',
   sameAddress: 'Deliver to the same address as last time?',
@@ -180,7 +224,10 @@ const MANGLISH: OrderTexts = {
   swipe: 'Swipe cheythu nokku, ishtappettath tap cheytholu.',
   emptyCategory: 'Athil ippol onnum illa. Vere onnu nokkamo, allenkil vendath type cheytholu.',
   moreProducts: (url) => `Iniyum undu. Ellaam photo sahitham website-il kaanaam:\n${url}`,
-  pick: (what) => `Ethu ${what} aanu vendath?`,
+  pick: (what) => (what === 'option' ? 'Ethaanu vendath?' : `Ethu ${what} aanu vendath?`),
+  swipePick: (what) => `Ethu ${what} aanu ishtam? Swipe cheythu nokku.`,
+  alsoIn: 'Ithum undu:',
+  good: 'Nalla choice!',
   orType: 'List-il illenkil vendath type cheytholu.',
   pay: 'Engane pay cheyyum?',
   sameAddress: 'Kazhinja thavanathe address-il thanne ayakkatte?',
@@ -202,6 +249,9 @@ const MALAYALAM: OrderTexts = {
   emptyCategory: 'അതിൽ ഇപ്പോൾ ഒന്നും ഇല്ല. വേറെ ഒന്ന് നോക്കാമോ, അല്ലെങ്കിൽ വേണ്ടത് ടൈപ്പ് ചെയ്താൽ മതി.',
   moreProducts: (url) => `ഇനിയും ഉണ്ട്. എല്ലാം ഫോട്ടോ സഹിതം വെബ്സൈറ്റിൽ കാണാം:\n${url}`,
   pick: () => 'ഏതാണ് വേണ്ടത്? താഴെ നിന്ന് തിരഞ്ഞെടുക്കൂ.',
+  swipePick: () => 'ഏതാണ് ഇഷ്ടം? സ്വൈപ്പ് ചെയ്ത് നോക്കൂ.',
+  alsoIn: 'ഇതും ഉണ്ട്:',
+  good: 'നല്ല ചോയ്സ്!',
   orType: 'ലിസ്റ്റിൽ ഇല്ലെങ്കിൽ വേണ്ടത് ടൈപ്പ് ചെയ്താൽ മതി.',
   pay: 'എങ്ങനെ പേ ചെയ്യും?',
   sameAddress: 'കഴിഞ്ഞ തവണത്തെ അഡ്രസിൽ തന്നെ അയക്കട്ടെ?',
@@ -221,8 +271,8 @@ export function orderTexts(typedLines: string[]): OrderTexts {
   for (const line of typedLines) {
     const { language, scriptStyle } = detectLanguageAndScript(line)
     if (language === 'Malayalam') return scriptStyle === 'malayalam_script' ? MALAYALAM : MANGLISH
-    // A size, a name or "ok" has no language of its own.
-    if (line.trim().split(/\s+/).length >= 3) return EN
+    // "black t shirt M" has no language of its own, so it does not end a chat in Manglish.
+    if (language !== 'English' || readsAsEnglish(line, 2)) return EN
   }
   return EN
 }

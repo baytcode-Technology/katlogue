@@ -15,6 +15,8 @@ export type InboxAiShownProduct = {
   productId: number
   variantId: number | null
   title: string
+  /** The photo that was sent. */
+  photo?: string | null
 }
 
 export async function sendAutoReplyWhatsAppText(input: {
@@ -121,7 +123,7 @@ function inboxAiPayload(raw: unknown, shown?: InboxAiShownProduct | null): objec
     ...(raw as object),
     source: 'inbox_ai',
     ...(shown
-      ? { productId: shown.productId, variantId: shown.variantId, productTitle: shown.title }
+      ? { productId: shown.productId, variantId: shown.variantId, productTitle: shown.title, ...(shown.photo ? { photo: shown.photo } : {}) }
       : {}),
   }
 }

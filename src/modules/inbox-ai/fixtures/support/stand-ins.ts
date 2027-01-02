@@ -97,7 +97,7 @@ axios.defaults.adapter = async (config) => {
     const type = /\.webp/.test(String(config.url)) ? 'image/webp' : 'image/jpeg'
     return { data: '', status: 200, statusText: 'OK', headers: { 'content-type': type, 'content-length': '1000' }, config }
   }
-  if (config.url === 'http://img.test/a.jpg') {
+  if (String(config.url).startsWith('http://img.test/')) {
     return { data: photo, status: 200, statusText: 'OK', headers: {}, config }
   }
   if (/graph\.facebook\.com.*\/media$/.test(String(config.url))) {

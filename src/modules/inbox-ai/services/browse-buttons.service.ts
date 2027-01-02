@@ -1,12 +1,12 @@
 import axios from 'axios'
 import { formatMoney } from '../../../shared/utils/storefront.js'
 import { countSoldByProduct } from '../../orders/repositories/order.repository.js'
-import { variantSellingPrice } from '../../products/lib/variant-price.js'
 import type { ProductVariant } from '../../products/types/product-variant.types.js'
 import { loadCatalog, type CatalogItem } from '../agent/sales-agent-catalog.js'
 import { salesCardCaption } from '../agent/sales-agent.js'
 import { ALL_PRODUCTS, categoryGroups, productsToShow, sellableVariants } from '../lib/browse.js'
 import { applyChatSrcToUrl } from '../lib/chat-src.js'
+import { bestPhoto } from '../lib/option-photos.js'
 import {
   asButtonsOrList,
   buyId,
@@ -14,10 +14,11 @@ import {
   clip,
   menuId,
   optionsId,
+  priceLabel,
   type ChatCard,
   type OrderTexts,
 } from '../lib/order-buttons.js'
-import { getMatchImageUrl, getStoreHomeUrl, toMatch } from './catalog-search.service.js'
+import { getStoreHomeUrl, toMatch } from './catalog-search.service.js'
 import { sendProductWithButtons, sendTo, type Chat } from './order-buttons.service.js'
 import { sendAutoReplyWhatsAppText } from './send-auto-reply-whatsapp.service.js'
 
@@ -29,7 +30,7 @@ const MAX_PHOTO_BYTES = 5 * 1024 * 1024
 const photoChecks = new Map<string, Promise<boolean>>()
 
 /** WhatsApp fetches card photos itself and drops the whole message when one is not a JPEG or PNG up to 5 MB. */
-function photoWorks(url: string): Promise<boolean> {
+export function photoWorks(url: string): Promise<boolean> {
   const known = photoChecks.get(url)
   if (known) return known
   const check = axios
@@ -59,12 +60,8 @@ function tapId({ item, variant }: ShownItem): string {
   return sellable.length === 1 ? buyId(id, Number(sellable[0].id)) : optionsId(id)
 }
 
-function priceOf(chat: Chat, { item, variant }: ShownItem): string {
-  const open = variant ? [variant] : sellableVariants(item)
-  const prices = open.length > 0 ? open.map((row) => variantSellingPrice(item.product.base_price, row)) : [item.product.base_price]
-  const lowest = Math.min(...prices)
-  return `${prices.some((price) => price !== lowest) ? 'From ' : ''}${formatMoney(lowest, chat.store.currency)}`
-}
+const priceOf = (chat: Chat, { item, variant }: ShownItem) =>
+  priceLabel(item.product, variant ? [variant] : sellableVariants(item), (amount) => formatMoney(amount, chat.store.currency))
 
 const matchOf = (chat: Chat, { item, variant }: ShownItem) => {
   const home = getStoreHomeUrl(chat.store)
@@ -84,7 +81,7 @@ export async function sendProductCards(
 ): Promise<ShownItem[]> {
   const photos = await Promise.all(
     shown.map(async (row) => {
-      const url = getMatchImageUrl(matchOf(chat, row))
+      const url = bestPhoto(row.item.product, row.item.variants, row.variant)
       return url && (await photoWorks(url)) ? url : null
     })
   )
@@ -101,10 +98,11 @@ export async function sendProductCards(
       ...sendTo(chat),
       message: message.slice(0, 1000),
       cards,
-      shownMany: usable.map(({ row }) => ({
+      shownMany: usable.map(({ row, photo }) => ({
         productId: Number(row.item.product.id),
         variantId: row.variant ? Number(row.variant.id) : null,
         title: label(row),
+        photo,
       })),
     })
   } catch (err) {
@@ -159,7 +157,7 @@ export async function sendCategory(
   let hidden = 0
   if (now.length === 1) {
     const card = matchOf(chat, now[0])
-    await sendProductWithButtons({ ...chat, card, caption: salesCardCaption(card, store.currency), alone: true, texts })
+    await sendProductWithButtons({ ...chat, card, caption: salesCardCaption(card, store.currency, false), alone: true, texts })
   } else {
     const left = await sendProductCards(chat, now, message, texts)
     if (left.length === now.length) {

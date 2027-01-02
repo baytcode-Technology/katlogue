@@ -12,6 +12,7 @@ import {
   readStoreOrderConfirmReply,
   saveStoreOrderConfirmReply,
 } from '../lib/order-confirm-persist.js'
+import { welcomeMessageReady, welcomeMessageSettings } from '../lib/welcome-message.js'
 
 export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Response) => {
   if (!req.authUser) throw new AppError(401, 'Unauthorized', 'UNAUTHORIZED')
@@ -23,6 +24,8 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
     ai_system_prompt?: string | null
     ai_language?: string | null
     ai_order_confirm_reply?: string | null
+    welcome_message_enabled?: boolean
+    welcome_message?: string | null
     ai_third_party_consent?: true
   }
 
@@ -47,6 +50,23 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
     )
   }
 
+  if (body.welcome_message_enabled === true && !hasPremiumAccess(existing)) {
+    throw new AppError(
+      403,
+      'The welcome message requires a Silver or Gold plan',
+      'SUBSCRIPTION_REQUIRED'
+    )
+  }
+
+  const changesWelcome = body.welcome_message_enabled !== undefined || body.welcome_message !== undefined
+  if (changesWelcome && !welcomeMessageReady(existing)) {
+    throw new AppError(
+      503,
+      'The welcome message is not available yet. Please try again later.',
+      'WELCOME_MESSAGE_NOT_READY'
+    )
+  }
+
   const enablingAi = body.ai_auto_reply_enabled === true
   const hasStoredConsent = Boolean(existing.ai_third_party_consent_at)
   const consentProvided = body.ai_third_party_consent === true
@@ -68,6 +88,10 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
       : {}),
     ...(body.ai_system_prompt !== undefined ? { ai_system_prompt: body.ai_system_prompt } : {}),
     ...(body.ai_language !== undefined ? { ai_language: body.ai_language } : {}),
+    ...(body.welcome_message_enabled !== undefined
+      ? { welcome_message_enabled: body.welcome_message_enabled }
+      : {}),
+    ...(body.welcome_message !== undefined ? { welcome_message: body.welcome_message || null } : {}),
     ...(consentProvided
       ? { ai_third_party_consent_at: new Date().toISOString() }
       : {}),
@@ -88,6 +112,7 @@ export const updateInboxAiSettings = asyncHandler(async (req: Request, res: Resp
       ai_system_prompt: store.ai_system_prompt,
       ai_language: store.ai_language,
       ai_order_confirm_reply: readStoreOrderConfirmReply(store),
+      ...welcomeMessageSettings(store),
       ai_third_party_consented: Boolean(store.ai_third_party_consent_at),
       premium: hasPremiumAccess(store),
       ai_access: hasAiAccess(store),

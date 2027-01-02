@@ -100,6 +100,8 @@ export async function replyWithSalesAgent(input: {
   conversation: WhatsAppConversation | InstagramConversation
   messageId: number
   text: string
+  /** The shop's welcome message goes out right before this reply. */
+  welcomed?: boolean
   /** Runs once, right before the first message goes out. False when the reply must not be sent. */
   beforeSend: () => Promise<boolean>
 }): Promise<SalesAgentTurnOutcome> {
@@ -197,6 +199,7 @@ async function writeAndSend(
     history,
     conversationId,
     customerPhone: whatsapp?.customer_wa_number ?? null,
+    welcomed: input.welcomed,
     deps: {
       loadCatalog: () => loadCatalog(store.id),
       loadCheckout,

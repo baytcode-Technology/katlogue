@@ -4,90 +4,8 @@
  * The chat model, Meta and the database are stand-ins; nothing leaves this process.
  */
 import assert from 'node:assert/strict'
-import axios from 'axios'
 import type { LlmProvider } from '../../../shared/llm/types.js'
-
-process.env.SUPABASE_URL = 'http://127.0.0.1:9'
-process.env.PAYMENT_ENCRYPTION_KEY = 'test-only-key'
-
-type Row = Record<string, any>
-let tables: Record<string, Row[]> = {}
-let nextId = 100
-let fail: (method: string, table: string) => boolean = () => false
-const reply = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-
-function value(row: Row, key: string): any {
-  const [column, field] = key.split('->>')
-  return (field ? row[column]?.[field] : row[column]) ?? null
-}
-function matches(row: Row, key: string, raw: string): boolean {
-  if (['select', 'order', 'limit', 'offset', 'columns', 'on_conflict'].includes(key)) return true
-  if (key === 'or') {
-    return raw.slice(1, -1).split(',').some((part) => {
-      const [, name, rest] = /^(.+?)\.((?:is|eq|neq)\..*)$/.exec(part)!
-      return matches(row, name, rest)
-    })
-  }
-  const not = raw.startsWith('not.')
-  const text = not ? raw.slice(4) : raw
-  const at = text.indexOf('.')
-  const [op, want] = [text.slice(0, at), text.slice(at + 1)]
-  const have = value(row, key)
-  const hit =
-    op === 'eq' ? String(have) === want
-    : op === 'neq' ? have !== null && String(have) !== want
-    : op === 'is' ? String(have) === want
-    : op === 'in' ? want.slice(1, -1).split(',').map((item) => item.replace(/"/g, '')).includes(String(have))
-    : op === 'gte' ? have !== null && Date.parse(have) >= Date.parse(want)
-    : op === 'lte' ? have !== null && Date.parse(have) <= Date.parse(want)
-    : op === 'lt' ? have !== null && Date.parse(have) < Date.parse(want)
-    : op === 'like' ? new RegExp(`^${want.replace(/%/g, '.*')}$`).test(String(have))
-    : assert.fail(`stand-in does not know ${key}=${raw}`)
-  return not ? !hit : hit
-}
-globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
-  await new Promise((resolve) => setTimeout(resolve, Math.random() * 3))
-  const url = new URL(input instanceof Request ? input.url : String(input))
-  assert.equal(url.port, '9', `only the stand-in may be called: ${url.host}`)
-  const name = url.pathname.split('/').pop()!
-  const method = (init.method ?? 'GET').toUpperCase()
-  const body = init.body ? JSON.parse(String(init.body)) : null
-  const one = new Headers(init.headers).get('accept')?.includes('vnd.pgrst.object') ?? false
-  if (fail(method, name)) return reply({ code: 'XX000', message: 'stand-in failure' }, 500)
-  const all = (tables[name] ??= [])
-  if (method === 'POST') {
-    const rows = (Array.isArray(body) ? body : [body]).map((row) => ({ created_at: new Date().toISOString(), ...row, id: nextId++ }))
-    all.push(...rows)
-    return reply(one ? rows[0] : rows, 201)
-  }
-  let rows = all.filter((row) => [...url.searchParams].every(([key, raw]) => matches(row, key, raw)))
-  if (method === 'PATCH') for (const row of rows) Object.assign(row, body)
-  if (method === 'DELETE') tables[name] = all.filter((row) => !rows.includes(row))
-  const order = url.searchParams.get('order')?.split(',')[0]?.split('.')
-  if (order) {
-    const way = order[1] === 'desc' ? -1 : 1
-    rows = [...rows].sort((a, b) => (a[order[0]] < b[order[0]] ? -way : a[order[0]] > b[order[0]] ? way : 0))
-  }
-  rows = rows.slice(0, Number(url.searchParams.get('limit') ?? 1000)).map((row) => structuredClone(row))
-  if (method === 'HEAD') return new Response(null, { headers: { 'content-range': `*/${rows.length}` } })
-  if (!one) return reply(rows)
-  return rows[0] ? reply(rows[0]) : reply({ code: 'PGRST116', message: 'no rows', details: '0 rows' }, 406)
-}) as typeof fetch
-
-/** What the customer received. */
-let sent: Array<{ text: string; buttons: Array<{ id: string; title: string }> }> = []
-axios.defaults.adapter = async (config) => {
-  assert.match(String(config.url), /graph\.facebook\.com.*\/messages$/)
-  const body = JSON.parse(String(config.data))
-  if (body.type === 'interactive' || body.type === 'text') {
-    const buttons = (body.interactive?.action.buttons ?? []).map((item: any) => item.reply)
-    for (const button of buttons) assert.ok(button.title.length <= 20 && button.id.length <= 256)
-    if (buttons.length) assert.ok(body.interactive.body.text.length <= 1024)
-    sent.push({ text: body.text?.body ?? body.interactive.body.text, buttons })
-  }
-  return { data: { messages: [{ id: `wamid.${nextId++}` }] }, status: 200, statusText: 'OK', headers: {}, config }
-}
+import { standIn, type Row } from './support/stand-ins.js'
 
 const { runSalesAgent } = await import('../agent/sales-agent.js')
 const { confirmCodOrder, orderDetails, sendCodSummary } = await import('../services/whatsapp-chat-checkout.service.js')
@@ -102,9 +20,9 @@ const { updateOrderStatuses } = await import('../../orders/services/update-order
 const UPI = { enabled: true, vpa: 'shop@upi' }
 const COD = { enabled: true, chat_enabled: true }
 function reset(payment: Row = { cod: COD, upi: UPI }, stock = 5) {
-  fail = () => false
-  sent = []
-  tables = {
+  standIn.fail = () => false
+  standIn.sent = []
+  standIn.tables = {
     stores: [{
       id: 1, owner_id: 'owner', slug: 'shop', name: 'Shop', currency: 'INR', country: 'India', is_active: true, timezone: 'Asia/Kolkata',
       subscription_plan: 'gold', subscription_expires_at: '2099-01-01', shop_policies: {}, ai_auto_reply_enabled: true,
@@ -125,13 +43,13 @@ function reset(payment: Row = { cod: COD, upi: UPI }, stock = 5) {
     }],
   }
 }
-const chat = () => tables.whatsapp_conversations[0]
-const lamp = () => tables.products[0].stock_qty
-const orders = () => tables.orders ?? []
-const last = () => sent[sent.length - 1]
+const chat = () => standIn.tables.whatsapp_conversations[0]
+const lamp = () => standIn.tables.products[0].stock_qty
+const orders = () => standIn.tables.orders ?? []
+const last = () => standIn.sent[standIn.sent.length - 1]
 const catalog = () =>
-  tables.products.map((product) => ({
-    product, category: 'Home', variants: (tables.product_variants ?? []).filter((row) => row.product_id === product.id),
+  standIn.tables.products.map((product) => ({
+    product, category: 'Home', variants: (standIn.tables.product_variants ?? []).filter((row) => row.product_id === product.id),
   })) as any[]
 
 type Step = [string, Record<string, unknown>]
@@ -148,7 +66,7 @@ async function turn(said: string, ...steps: Step[]) {
     }
     return ''
   }
-  const store = tables.stores[0] as any
+  const store = standIn.tables.stores[0] as any
   const result = await runSalesAgent({
     store, channel: 'whatsapp', newMessages: [{ text: said }], history: [], conversationId: 5, customerPhone: '919876543210', completeWithTools,
     deps: {
@@ -208,7 +126,7 @@ await test('with both methods the customer is asked, and nothing is sent until t
   assert.equal(first.payment, null)
   assert.equal(chat().pending_checkout.status, 'need_payment')
   assert.match(first.outputs[0].next, /UPI, or cash on delivery/)
-  assert.equal(sent.length, 0)
+  assert.equal(standIn.sent.length, 0)
   const upi = await turn('upi', PAY('upi'))
   assert.equal(upi.payment?.checkout.status, 'awaiting_proof')
   await turn('no, cod', PAY('cash_on_delivery'))
@@ -234,7 +152,7 @@ await test('a tap places one order, takes stock, and a second tap places nothing
   assert.equal(orders().length, 1)
   const [order] = orders()
   assert.deepEqual([order.order_status, order.payment_status, order.source, order.total], ['confirmed', 'pending', 'whatsapp', 500])
-  assert.equal(tables.payments[0].provider, 'manual')
+  assert.equal(standIn.tables.payments[0].provider, 'manual')
   assert.equal(order.shipping_address.postcode, '682001')
   assert.equal(lamp(), 4)
   assert.equal(chat().pending_checkout, null)
@@ -267,18 +185,18 @@ await test('an old summary places nothing after a change; the new one is sent', 
 await test('a changed address needs a new confirmation; the same address does not', async () => {
   reset({ cod: COD })
   await turn(WORDS, START, ADDRESS)
-  const count = sent.length
+  const count = standIn.sent.length
   await turn('House 1', ['save_address', { address: 'House 1' }])
-  assert.equal(sent.length, count)
+  assert.equal(standIn.sent.length, count)
   await turn('House 9', ['save_address', { address: 'House 9' }])
   assert.match(last().text, /House 9/)
-  assert.equal(sent.length, count + 1)
+  assert.equal(standIn.sent.length, count + 1)
 })
 
 await test('a new price is shown before anything is ordered', async () => {
   reset({ cod: COD })
   await turn(WORDS, START, ADDRESS)
-  tables.products[0].base_price = 650
+  standIn.tables.products[0].base_price = 650
   await tap()
   assert.equal(orders().length, 0)
   assert.match(last().text, /price has changed[\s\S]*₹650/)
@@ -289,7 +207,7 @@ await test('a new price is shown before anything is ordered', async () => {
 await test('sold out, also in the last moment, orders nothing', async () => {
   reset({ cod: COD }, 1)
   await turn(WORDS, START, ADDRESS)
-  tables.products[0].stock_qty = 0
+  standIn.tables.products[0].stock_qty = 0
   await tap()
   assert.equal(orders().length, 0)
   assert.equal(chat().pending_checkout, null)
@@ -300,12 +218,12 @@ await test('when saving fails, nothing is half done and the button works again',
   reset({ cod: COD })
   await turn(WORDS, START, ADDRESS)
   const button = last().buttons[0].id
-  fail = (method, table) => method === 'POST' && table === 'order_items'
+  standIn.fail = (method, table) => method === 'POST' && table === 'order_items'
   await tap(button)
   assert.equal(orders().length, 0)
   assert.equal(lamp(), 5)
   assert.match(last().text, /tap Confirm order again/)
-  fail = () => false
+  standIn.fail = () => false
   await tap(button)
   assert.equal(orders().length, 1)
 })
@@ -328,7 +246,7 @@ await test('a limit or switch changed after the summary is respected, and staff 
   for (const cod of [{ ...COD, chat_max_amount: 100 }, { ...COD, chat_enabled: false }]) {
     reset({ cod: COD })
     await turn(WORDS, START, ADDRESS)
-    tables.stores[0].payment_config = { cod }
+    standIn.tables.stores[0].payment_config = { cod }
     await tap()
     assert.equal(orders().length, 0)
     assert.equal(chat().reply_mode, 'manual')
@@ -385,10 +303,10 @@ await test('a restart in the middle calls staff instead of guessing', async () =
 
 await test('a very long order sends its details first, then the buttons', async () => {
   reset({ cod: COD })
-  tables.products[0].name = 'Lamp '.repeat(200).trim()
+  standIn.tables.products[0].name = 'Lamp '.repeat(200).trim()
   await turn(WORDS, START, ADDRESS)
-  assert.equal(sent.length, 2)
-  assert.equal(sent[0].buttons.length, 0)
+  assert.equal(standIn.sent.length, 2)
+  assert.equal(standIn.sent[0].buttons.length, 0)
   assert.equal(last().buttons.length, 2)
 })
 

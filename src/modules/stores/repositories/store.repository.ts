@@ -93,6 +93,8 @@ export async function updateStore(storeId: number, patch: UpdateStoreInput): Pro
     const { areSilverGoldPlansReady } = await import('../../../shared/lib/plan-rollout.js')
     if (await areSilverGoldPlansReady()) row.preset_replies_enabled = patch.preset_replies_enabled
   }
+  if (patch.welcome_message_enabled !== undefined) row.welcome_message_enabled = patch.welcome_message_enabled
+  if (patch.welcome_message !== undefined) row.welcome_message = patch.welcome_message
   if (patch.ai_order_confirm_reply !== undefined) row.ai_order_confirm_reply = patch.ai_order_confirm_reply
   if (patch.ai_third_party_consent_at !== undefined) {
     row.ai_third_party_consent_at = patch.ai_third_party_consent_at

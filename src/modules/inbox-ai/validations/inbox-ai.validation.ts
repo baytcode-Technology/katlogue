@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { entityId } from '../../../shared/validations/zod-helpers.js'
+import { MAX_WELCOME_LENGTH } from '../lib/welcome-message.js'
 
 export const inboxAiStoreParamsSchema = z.object({
   storeId: entityId('Invalid store id'),
@@ -12,6 +13,8 @@ export const updateInboxAiSettingsSchema = z
     ai_system_prompt: z.union([z.string().trim().max(8000), z.null()]).optional(),
     ai_language: z.union([z.string().trim().max(16), z.null()]).optional(),
     ai_order_confirm_reply: z.union([z.string().trim().max(2000), z.null()]).optional(),
+    welcome_message_enabled: z.boolean().optional(),
+    welcome_message: z.union([z.string().trim().max(MAX_WELCOME_LENGTH), z.null()]).optional(),
     ai_third_party_consent: z.literal(true).optional(),
   })
   .refine((body) => Object.keys(body).length > 0, {

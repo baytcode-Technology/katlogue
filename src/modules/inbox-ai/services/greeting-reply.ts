@@ -9,6 +9,26 @@ export function isBareHello(text: string): boolean {
   return BARE_HELLO_PATTERN.test(text.trim())
 }
 
+const HELLO_WORD =
+  /^(?:h+i+|h+e+l+o+|hlo+|helo+|he+y+|ha+i+|namaste|namaskaram|namaskar|vanakkam|assalamu|salam|greetings|good (?:morning|afternoon|evening)|gm|ഹായ്|ഹലോ|നമസ്കാരം|नमस्ते|हाय|हेलो|வணக்கம்)$/iu
+const HELLO_FILLER = /^(?:sir|madam|maam|bro|brother|sis|dear|there|team|all|chetta|chechi|ji|alaikum|walaikum|wa|rahmatullah)$/iu
+
+/** "Hi", "Hello sir 👋", "Good morning": a greeting that asks nothing. */
+export function isOnlyHello(text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .replace(/good (morning|afternoon|evening)/g, 'good_$1')
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f]/gu, ' ')
+    .split(/[\s!.?,]+/u)
+    .filter(Boolean)
+    .map((word) => word.replace('_', ' '))
+  return (
+    words.length > 0 &&
+    words.some((word) => HELLO_WORD.test(word)) &&
+    words.every((word) => HELLO_WORD.test(word) || HELLO_FILLER.test(word))
+  )
+}
+
 /** Customer hellos at the end of this visit, ignoring shop messages between them. */
 export function trailingBareHellos(lines: ConversationHistoryLine[]): number {
   const session = filterSessionHistory(lines)

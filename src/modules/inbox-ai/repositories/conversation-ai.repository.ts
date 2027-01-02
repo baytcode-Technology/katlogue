@@ -78,6 +78,24 @@ export function isAiPaused(aiPausedUntil: string | null | undefined): boolean {
   return new Date(aiPausedUntil).getTime() > Date.now()
 }
 
+/** True once the shop has sent anything in this chat, by hand, by AI or from the phone app. */
+export async function hasShopMessage(input: {
+  channel: InboxChannel
+  storeId: number
+  conversationId: number
+}): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from(input.channel === 'whatsapp' ? 'whatsapp_messages' : 'instagram_messages')
+    .select('id')
+    .eq('store_id', input.storeId)
+    .eq('conversation_id', input.conversationId)
+    .eq('direction', 'outbound')
+    .limit(1)
+
+  if (error) throw new AppError(400, error.message, 'CONVERSATION_MESSAGES_LOOKUP_FAILED')
+  return (data ?? []).length > 0
+}
+
 export async function tryMarkAiDisclosureSent(input: {
   channel: InboxChannel
   storeId: number

@@ -9,6 +9,7 @@ import {
 import { areSilverGoldPlansReady } from '../../../shared/lib/plan-rollout.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import { readStoreOrderConfirmReply } from '../lib/order-confirm-persist.js'
+import { welcomeMessageSettings } from '../lib/welcome-message.js'
 
 export const getInboxAiSettings = asyncHandler(async (req: Request, res: Response) => {
   if (!req.authUser) throw new AppError(401, 'Unauthorized', 'UNAUTHORIZED')
@@ -30,6 +31,7 @@ export const getInboxAiSettings = asyncHandler(async (req: Request, res: Respons
       ai_system_prompt: store.ai_system_prompt,
       ai_language: store.ai_language,
       ai_order_confirm_reply: readStoreOrderConfirmReply(store),
+      ...welcomeMessageSettings(store),
       ai_third_party_consented: Boolean(store.ai_third_party_consent_at),
       premium: hasPremiumAccess(store),
       ai_access: hasAiAccess(store),

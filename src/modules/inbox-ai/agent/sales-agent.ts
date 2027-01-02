@@ -87,6 +87,8 @@ export type SalesAgentInput = {
   history: ConversationHistoryLine[]
   conversationId: number | null
   customerPhone: string | null
+  /** The shop's welcome message goes out right before this reply. */
+  welcomed?: boolean
   deps: SalesAgentDeps
   completeWithTools?: LlmProvider['completeWithTools']
 }
@@ -905,6 +907,9 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
         : 'This is the start of the chat.',
       chatCheckout ? `OPEN CHECKOUT\n${state ? JSON.stringify(state) : 'none'}` : '',
       `NEWEST CUSTOMER MESSAGES, answer these\n${input.newMessages.map((line) => JSON.stringify(describeLine({ ...line, role: 'customer' }))).join('\n')}`,
+      input.welcomed
+        ? 'The shop has just welcomed them with its name and website link. Do not greet, welcome or give the website link again; go straight to the answer.'
+        : '',
       heardVoice ? voiceNoteRules(/\p{L}/u.test(customerTyped)) : '',
       selected.length > 0
         ? `PRODUCTS THEY SELECTED TO REPLY TO, current facts\n${selected.map((item) => JSON.stringify(item)).join('\n')}`

@@ -61,9 +61,11 @@ import {
   sendAutoReplyWhatsAppText,
 } from './send-auto-reply-whatsapp.service.js'
 import {
+  confirmCodOrder,
   handleWhatsAppCheckoutImage,
   handleWhatsAppCheckoutText,
   startWhatsAppBookCheckout,
+  isConfirmTap,
 } from './whatsapp-chat-checkout.service.js'
 import {
   markStorefrontOrderConfirmSent,
@@ -202,6 +204,16 @@ async function resolveLatestInboundText(
 }
 
 async function processInbound(input: HandleInboundInboxAiInput): Promise<void> {
+  if (confirmTap(input)) {
+    if (!(await startSending(chatOf(input)))) return
+    await confirmCodOrder({
+      storeId: input.storeId,
+      conversationId: input.conversationId,
+      button: input.media?.mediaId as string,
+    })
+    return
+  }
+
   const text = input.textBody.trim()
   if (!text) return
 
@@ -805,6 +817,10 @@ function chatOf(input: HandleInboundInboxAiInput): WaitingChat {
 const chatKey = (input: HandleInboundInboxAiInput) =>
   `${input.channel}:${input.storeId}:${input.conversationId}`
 
+/** A tap on Confirm order. Code answers it, also while staff have taken over the chat. */
+const confirmTap = (input: HandleInboundInboxAiInput) =>
+  input.media?.type === 'interactive' && isConfirmTap(input.media.mediaId ?? '')
+
 const isPossibleProof = (input: HandleInboundInboxAiInput) =>
   input.media?.type === 'image' && Boolean(input.media.mediaId)
 
@@ -860,7 +876,7 @@ async function runReply(input: HandleInboundInboxAiInput, retry = false): Promis
   try {
     const late = input.receivedAt != null && Date.now() - Date.parse(input.receivedAt) > LATE_MS
     if (late) await alertStaff(input)
-    else if (!retry || !(await shopWroteAfter(input, true))) await processInbound(input)
+    else if (!retry || confirmTap(input) || !(await shopWroteAfter(input, true))) await processInbound(input)
     await markAnswered(chat)
   } catch (err) {
     console.error('[inbox-ai] reply failed', err)
@@ -899,6 +915,15 @@ function scheduleReply(input: HandleInboundInboxAiInput): void {
 /** Resolves once the message is stored as waiting. The reply itself follows on its own. */
 export async function handleInboundInboxAi(input: HandleInboundInboxAiInput): Promise<void> {
   if (await remember(input)) scheduleReply(input)
+}
+
+/** A tap on one of our order buttons. Confirm is handled at once; Change is answered like a message. */
+export async function handleOrderButton(input: HandleInboundInboxAiInput & { button: string }): Promise<void> {
+  const { button, ...rest } = input
+  const tap = { ...rest, media: { type: 'interactive', mediaId: button } }
+  if (!(await remember(tap))) return
+  if (confirmTap(tap)) void runInChatOrder(chatKey(tap), () => runReply(tap))
+  else scheduleReply(tap)
 }
 
 /** Photos during payment are payment proof. Other media goes to the sales agent, never to silence. */

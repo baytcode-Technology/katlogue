@@ -1,7 +1,15 @@
 export type RazorpayMode = 'test' | 'live'
 
+export type CodSettings = {
+  enabled: boolean
+  /** Lets customers book with cash on delivery inside WhatsApp. Off until the shop turns it on. */
+  chat_enabled: boolean
+  /** Highest order total for that. Null means no limit. */
+  chat_max_amount: number | null
+}
+
 export type StoredPaymentConfig = {
-  cod?: { enabled?: boolean }
+  cod?: Partial<CodSettings>
   razorpay?: {
     enabled?: boolean
     key_id?: string
@@ -21,7 +29,7 @@ export type StoredPaymentConfig = {
 }
 
 export type MerchantPaymentConfigView = {
-  cod: { enabled: boolean }
+  cod: CodSettings
   razorpay: {
     enabled: boolean
     key_id: string | null
@@ -53,7 +61,7 @@ export type PublicPaymentMethods = {
 }
 
 export type UpdatePaymentConfigInput = {
-  cod?: { enabled: boolean }
+  cod?: Partial<CodSettings>
   razorpay?: {
     enabled?: boolean
     key_id?: string

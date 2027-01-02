@@ -2,7 +2,8 @@ import type { Customer } from '../../customers/types/customer.types.js'
 import * as customerRepository from '../../customers/repositories/customer.repository.js'
 import * as storeRepository from '../../stores/repositories/store.repository.js'
 import { notifyWhatsAppChat } from '../../notifications/services/send-store-notification.service.js'
-import { handleInboundInboxAi, handleInboundWhatsAppMedia } from '../../inbox-ai/index.js'
+import { handleInboundInboxAi, handleInboundWhatsAppMedia, handleOrderButton } from '../../inbox-ai/index.js'
+import { tappedOrderButton } from '../../inbox-ai/services/conversation-history.service.js'
 import { salesAgentEnabled } from '../../inbox-ai/agent/sales-agent.js'
 import { hasAiAccess, hasPremiumAccess } from '../../../shared/lib/subscription.js'
 import { formatWhatsAppDisplayNumber } from '../../../shared/utils/phone.js'
@@ -164,7 +165,10 @@ async function answerInbound(
     receivedAt: msg.timestamp,
     redelivered,
   }
-  if (msg.type !== 'text') {
+  const button = tappedOrderButton(msg.raw)
+  if (button) {
+    await handleOrderButton({ ...base, textBody: msg.textBody?.trim() || 'Change', button })
+  } else if (msg.type !== 'text') {
     await handleInboundWhatsAppMedia({
       ...base,
       textBody: '',
@@ -313,7 +317,8 @@ async function processFieldEvent(event: WebhookFieldEvent): Promise<void> {
       hasAiAccess(store) &&
       store.ai_auto_reply_enabled === true
 
-    if (credentials && (msg.type === 'text' || aiListens)) {
+    const tapped = tappedOrderButton(msg.raw) !== null
+    if (credentials && (msg.type === 'text' || aiListens || tapped)) {
       const aiWillReply =
         aiListens ||
         (Boolean(msg.textBody?.trim()) &&

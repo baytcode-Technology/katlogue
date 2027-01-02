@@ -28,7 +28,7 @@ import {
 } from './send-auto-reply-whatsapp.service.js'
 import { isRepeatedClosing, shouldSkipAutomatedInbound } from './skip-automated-inbound.js'
 import { hearVoiceNotes } from './voice-notes.service.js'
-import { sendPaymentRequest } from './whatsapp-chat-checkout.service.js'
+import { isConfirmTap, orderDetails, sendCodSummary, sendPaymentRequest } from './whatsapp-chat-checkout.service.js'
 
 const HISTORY_FETCH_LIMIT = 40
 /** More unanswered messages than this only happens after a long silence. */
@@ -62,6 +62,11 @@ export function rememberPaymentPhoto(messageId: number): void {
 export function withMediaNote(line: ConversationHistoryLine): ConversationHistoryLine {
   if (line.id != null && checkedPaymentPhotos.has(line.id)) {
     return { ...line, settled: true, text: '[sent a payment screenshot; it was checked, see the next shop message]' }
+  }
+  if (line.button) {
+    return isConfirmTap(line.button)
+      ? { ...line, settled: true, text: '[tapped Confirm order; it was handled, see the next shop message]' }
+      : { ...line, text: '[tapped Change under the order summary; ask what they want to change]' }
   }
   if (line.media === 'reaction' || line.media === 'sticker') return { ...line, settled: true }
   if (line.voice) return line
@@ -242,29 +247,11 @@ async function writeAndSend(
     }
 
     if (result.payment) {
-      const { checkout, total, items } = result.payment
-      const address = checkout.address
-      await sendPaymentRequest({
-        store,
-        conversationId,
-        to: whatsapp.customer_wa_number,
-        total,
-        details: [
-          ...items.map((item) =>
-            items.length === 1
-              ? `${item.title} × ${item.quantity} = ${formatMoney(total, store.currency)}`
-              : `• ${item.title} × ${item.quantity} = ${formatMoney(item.price, store.currency)}`
-          ),
-          items.length > 1 ? `Total: ${formatMoney(total, store.currency)}` : '',
-          address
-            ? `Deliver to: ${[address.name, address.address, address.city, address.district, address.state, address.postcode]
-                .filter((part, index, all) => part && all.indexOf(part) === index)
-                .join(', ')}`
-            : '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      })
+      const { checkout, total } = result.payment
+      const details = orderDetails(result.payment, store.currency)
+      const request = { store, conversationId, to: whatsapp.customer_wa_number, total, details }
+      if (checkout.confirm_id) await sendCodSummary({ ...request, confirmId: checkout.confirm_id })
+      else await sendPaymentRequest(request)
     }
   }
 

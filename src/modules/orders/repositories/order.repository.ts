@@ -306,6 +306,25 @@ export async function markOrderViewedByMerchant(
 
 
 
+/** Orders placed from this WhatsApp chat since a moment, newest first. */
+export async function findRecentChatOrders(input: {
+  storeId: number
+  conversationId: number
+  since: string
+}): Promise<Pick<Order, 'id' | 'order_number' | 'order_status' | 'payment_status' | 'created_at'>[]> {
+  const { data, error } = await supabaseAdmin
+    .from('orders')
+    .select('id, order_number, order_status, payment_status, created_at')
+    .eq('store_id', input.storeId)
+    .eq('conversation_id', input.conversationId)
+    .eq('source', 'whatsapp')
+    .gte('created_at', input.since)
+    .order('created_at', { ascending: false })
+    .limit(50)
+  if (error) throw new AppError(400, error.message, 'ORDER_LOOKUP_FAILED')
+  return data ?? []
+}
+
 export async function updateOrder(orderId: number, patch: UpdateOrderInput): Promise<Order> {
 
   const row: Record<string, unknown> = { updated_at: new Date().toISOString() }

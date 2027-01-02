@@ -3,7 +3,7 @@ import * as variantRepository from '../../products/repositories/product-variant.
 import { takeStock, type StockLine } from '../../products/services/stock.service.js'
 import { AppError } from '../../../shared/errors/app.error.js'
 import * as orderRepository from '../repositories/order.repository.js'
-import { cancelIfUnpaid, claimStockAgain, undoCancel } from '../repositories/order-stock.repository.js'
+import { cancelAndRelease, cancelIfUnpaid, claimStockAgain, undoCancel, undoRelease } from '../repositories/order-stock.repository.js'
 import type { Order, OrderItem } from '../types/order.types.js'
 
 async function linesOf(storeId: number, items: OrderItem[], sign: 1 | -1): Promise<StockLine[]> {
@@ -38,6 +38,19 @@ export async function cancelUnpaidOrder(order: Order): Promise<boolean> {
     throw err
   }
   return true
+}
+
+/** Staff cancel an order: its items go back on sale, unless they already reached the customer. */
+export async function cancelByStaff(order: Order): Promise<void> {
+  const items = await orderRepository.findOrderItemsByOrderIds([order.id])
+  const held = await heldStock(order.store_id, items)
+  if (!(await cancelAndRelease(order.id))) return
+  try {
+    await takeStock(held, { allowNegative: true })
+  } catch (err) {
+    await undoRelease(order.id, order.order_status)
+    throw err
+  }
 }
 
 /**

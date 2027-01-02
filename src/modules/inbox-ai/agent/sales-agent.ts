@@ -2,7 +2,7 @@ import { formatMoney } from '../../../shared/utils/storefront.js'
 import { formatShopPolicyFacts, parseShopPolicies } from '../../../shared/lib/shop-policies.js'
 import { getFallbackProvider, getLlmProvider } from '../../../shared/llm/index.js'
 import type { LlmProvider, LlmToolCall, LlmToolDefinition } from '../../../shared/llm/types.js'
-import { parseStoredPaymentConfig, toPublicPaymentMethods } from '../../payments/lib/payment-config.js'
+import { chatCodAllowed, parseStoredPaymentConfig, toPublicPaymentMethods } from '../../payments/lib/payment-config.js'
 import {
   effectiveProductStockQty,
   effectiveVariantStockQty,
@@ -22,6 +22,7 @@ import {
   MAX_CHECKOUT_ITEMS,
   mergeAddressDraft,
   missingAddressFields,
+  newConfirmId,
   type CheckoutItem,
   type PendingCheckout,
   type PendingCheckoutAddress,
@@ -51,6 +52,11 @@ const MAX_CARDS = 4
 const MAX_VARIANTS = 40
 const MAX_QUANTITY = 20
 const HISTORY_LINES = 24
+const STEPS: Partial<Record<PendingCheckout['status'], string>> = {
+  awaiting_proof: 'Payment request already sent. Waiting for the payment screenshot.',
+  need_payment: 'Waiting for them to choose UPI or cash on delivery.',
+  awaiting_confirm: 'Order summary already sent. Nothing is ordered until they tap Confirm order under it.',
+}
 const BLANK_VALUE = /^(?:n\/?a|unknown|none|null|not given|-+)$/i
 
 export type SalesAgentDeps = {
@@ -69,7 +75,7 @@ export type SalesAgentResult = {
   message: string | null
   cards: CatalogMatch[]
   helpline: boolean
-  /** Send the payment request for this checkout after the message. */
+  /** Send the payment request, or the cash on delivery summary, for this checkout after the message. */
   payment: Payment | null
 }
 
@@ -191,6 +197,25 @@ const CHECKOUT: LlmToolDefinition[] = [
   },
 ]
 
+const CHOOSE_PAYMENT: LlmToolDefinition = {
+  name: 'choose_payment',
+  description:
+    'Save how the customer wants to pay for the open checkout, now or after they change their mind. Only when they said it themselves.',
+  parameters: {
+    type: 'object',
+    properties: { method: { type: 'string', enum: ['upi', 'cash_on_delivery'] } },
+    required: ['method'],
+  },
+}
+
+/** Same name as for UPI, so both kinds of shop share one flow. */
+const SEND_AGAIN: LlmToolDefinition = {
+  name: 'send_payment_details',
+  description:
+    'Send the last step again: the UPI payment details, or for cash on delivery the order summary with its Confirm order button.',
+  parameters: { type: 'object', properties: {}, required: [] },
+}
+
 const REPLY: LlmToolDefinition = {
   name: 'send_reply',
   description: 'Send your final answer to the customer. Call it once, last.',
@@ -304,11 +329,18 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   const catalog = await deps.loadCatalog()
   const byId = new Map(catalog.map((item) => [Number(item.product.id), item]))
   const categories = [...new Set(catalog.map((item) => item.category).filter((name): name is string => !!name))]
+  const paymentConfig = parseStoredPaymentConfig(store.payment_config)
+  const methods = toPublicPaymentMethods(paymentConfig)
+  const paysInChat = Boolean(methods.upi.enabled && methods.upi.vpa?.trim())
+  const codInChat = chatCheckout && chatCodAllowed(paymentConfig)
+  const codMax = codInChat ? paymentConfig.cod?.chat_max_amount ?? null : null
+  const codFact = `COD: available for an order in this chat${codMax == null ? '' : `, up to ${formatMoney(codMax, currency)}`}`
+  const payFacts = codInChat ? paymentFacts(store).replace(/^COD: available.*$/m, codFact) : paymentFacts(store)
   const shopFacts = [
     formatShopPolicyFacts(parseShopPolicies(store.shop_policies), currency),
     chatCheckout
-      ? paymentFacts(store).replace(/^(COD|Cards): available.*$/gm, '$1: only for orders placed on the website, never for an order in this chat')
-      : paymentFacts(store),
+      ? payFacts.replace(/^(COD|Cards): available(?! for an order in this chat).*$/gm, '$1: only for orders placed on the website, never for an order in this chat')
+      : payFacts,
   ].join('\n')
   const history = input.history.slice(-HISTORY_LINES)
   const customerText = input.newMessages.map((line) => line.text).join('\n')
@@ -323,9 +355,13 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
   const customerTyped = typedLines.join('\n')
   const shopSaid = history.filter((line) => line.role === 'store').map((line) => line.text).join('\n')
 
-  const methods = toPublicPaymentMethods(parseStoredPaymentConfig(store.payment_config))
-  const paysInChat = Boolean(methods.upi.enabled && methods.upi.vpa?.trim())
-  const tools = [SEARCH, ORDERS, HELPLINE, ...(chatCheckout ? CHECKOUT : []), REPLY]
+  const checkoutTools = codInChat
+    ? [
+        ...CHECKOUT.map((tool) => (tool.name === SEND_AGAIN.name ? SEND_AGAIN : tool)),
+        ...(paysInChat ? [CHOOSE_PAYMENT] : []),
+      ]
+    : CHECKOUT
+  const tools = [SEARCH, ORDERS, HELPLINE, ...(chatCheckout ? checkoutTools : []), REPLY]
 
   let checkout = chatCheckout ? await deps.loadCheckout() : null
   const facts: string[] = []
@@ -446,10 +482,10 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       total: total == null ? 'an item is no longer available' : formatMoney(total, currency),
       address: open.address,
       stillNeeded: missing,
-      step:
-        open.status === 'awaiting_proof'
-          ? 'Payment request already sent. Waiting for the payment screenshot.'
-          : 'Collecting the delivery address.',
+      ...(codInChat && paysInChat
+        ? { payment: open.pay === 'cod' ? 'cash on delivery' : open.pay === 'upi' ? 'UPI' : 'not chosen yet' }
+        : {}),
+      step: STEPS[open.status] ?? 'Collecting the delivery address.',
     }
   }
 
@@ -500,7 +536,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       if ('error' in found) return found
       const { product } = found.item
       const { variant } = found
-      if ((product.customer_photo_count ?? 0) > 0 || !paysInChat) {
+      if ((product.customer_photo_count ?? 0) > 0 || !(paysInChat || codInChat)) {
         return {
           orderOnWebsite: true,
           next: `${product.name} is ordered on the website. Attach its card and tell them to order from the link.`,
@@ -535,15 +571,59 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       const gone = checkoutItems(next).filter((item) => itemTotal(item) == null).map((item) => item.title)
       return { error: `No longer available: ${gone.join(', ')}. Tell them, and call start_checkout with the rest if they still want it.` }
     }
+    const codFits = codInChat && chatCodAllowed(paymentConfig, total)
+    const codLimit = `Cash on delivery here is only for orders up to ${formatMoney(codMax ?? 0, currency)}; this one is ${formatMoney(total, currency)}.`
+    if (!codFits && !paysInChat) {
+      return { orderOnWebsite: true, next: `${codLimit} Tell them, and that they can order it on the website. Attach the product card for its link.` }
+    }
+    const codRefused = next.pay === 'cod' && !codFits
+    const pay = codRefused ? undefined : next.pay
+    const method = codFits && paysInChat ? pay : codRefused ? undefined : codFits ? 'cod' : 'upi'
     const missing = missingAddressFields(next.address ?? emptyAddressDraft(input.customerPhone ?? ''))
-    const ready: PendingCheckout = { ...next, status: missing.length > 0 ? 'need_address' : 'awaiting_proof' }
+    const status =
+      missing.length > 0 ? 'need_address' : !method ? 'need_payment' : method === 'cod' ? 'awaiting_confirm' : 'awaiting_proof'
+    const { confirm_id: _id, confirm_total: _total, pay: _pay, ...rest } = next
+    /** The summary they already have shows exactly this order. */
+    const sameSummary =
+      status === 'awaiting_confirm' &&
+      before?.status === status &&
+      before.confirm_total === total &&
+      sameItems(before, next) &&
+      JSON.stringify(before.address) === JSON.stringify(next.address)
+    const ready: PendingCheckout = {
+      ...rest,
+      status,
+      ...(pay ? { pay } : {}),
+      ...(status === 'awaiting_confirm'
+        ? { confirm_id: (sameSummary && before?.confirm_id) || newConfirmId(), confirm_total: total }
+        : {}),
+    }
+    const askPay = codRefused
+      ? `${codLimit} Tell them, and ask if UPI is fine.`
+      : 'Ask if they want to pay now by UPI, or cash on delivery.'
     if (!(await deps.saveCheckout(ready))) {
       return { error: 'The last payment is being turned into an order now. Nothing can be changed.' }
     }
     checkout = ready
     if (missing.length > 0) {
       payment = null
-      return { ...describeCheckout(ready), next: `Ask for all of these together in one message: ${missing.join(', ')}.` }
+      return {
+        ...describeCheckout(ready),
+        next: [`Ask for all of these together in one message: ${missing.join(', ')}.`, method ? '' : askPay].filter(Boolean).join(' '),
+      }
+    }
+    if (status === 'need_payment') {
+      payment = null
+      return { ...describeCheckout(ready), next: `${askPay} Then call choose_payment.` }
+    }
+    if (status === 'awaiting_confirm') {
+      if (!sameSummary || payment) payment = toPayment(ready, total)
+      return {
+        ...describeCheckout(ready),
+        next: sameSummary
+          ? 'Saved. The order summary they already have is still right. Nothing is ordered until they tap Confirm order under it.'
+          : 'The order summary with a Confirm order button is sent automatically after your message. Ask them to check it and tap the button.',
+      }
     }
     const alreadyAsked = before?.status === 'awaiting_proof' && sameItems(before, ready) && checkoutTotal(before) === total
     if (!alreadyAsked || payment) payment = toPayment(ready, total)
@@ -665,14 +745,14 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
           error: `Not started. They replied to the card of ${card.title} ${option} (${itemKey(card.productId, card.variantId)}), but it is not in your list. Use that one, unless their words ask for another item or option; then call start_checkout again with the same list.`,
         }
       }
-      const paying = checkout?.status === 'awaiting_proof'
+      const paying = checkout?.status === 'awaiting_proof' || checkout?.status === 'awaiting_confirm'
       if (!changeQuestioned && (removed.length > 0 || (paying && added.length > 0))) {
         changeQuestioned = true
         const names = (list: CheckoutItem[]) => list.map((item) => item.title).join(', ')
         return {
           error: [
             'Not changed yet.',
-            paying ? `They were already asked to pay for ${names(open)}.` : '',
+            paying ? `They were already asked to ${checkout?.status === 'awaiting_confirm' ? 'confirm' : 'pay for'} ${names(open)}.` : '',
             'If the newest message only asks whether an item, size or option exists, answer it with send_reply and ask if they want it.',
             removed.length > 0
               ? `Your list drops ${names(removed)}. If they still want that too, call start_checkout again with it included. Leave it out only if they no longer want it or are swapping it.`
@@ -695,6 +775,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
           ...first,
           ...(more.length > 0 ? { more_items: more } : {}),
           address: checkout?.address ?? null,
+          ...(checkout?.pay ? { pay: checkout.pay } : {}),
           created_at: new Date().toISOString(),
         },
         checkout
@@ -724,7 +805,15 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
       return putCheckout({ ...checkout, address }, checkout)
     }
 
+    if (codInChat && paysInChat && name === 'choose_payment') {
+      if (!checkout) return { error: 'No open checkout. Call start_checkout first.' }
+      const method = textArg(args, 'method')
+      if (method !== 'upi' && method !== 'cash_on_delivery') return { error: 'method is upi or cash_on_delivery.' }
+      return putCheckout({ ...checkout, pay: method === 'upi' ? 'upi' : 'cod' }, checkout)
+    }
+
     if (chatCheckout && name === 'send_payment_details') {
+      if (checkout?.status === 'awaiting_confirm') return putCheckout(checkout, null)
       const total = checkout ? checkoutTotal(checkout) : null
       if (!checkout || checkout.status !== 'awaiting_proof' || total == null) {
         return { error: 'There is no checkout waiting for payment.' }
@@ -802,6 +891,7 @@ export async function runSalesAgent(input: SalesAgentInput): Promise<SalesAgentR
     ownerNotes: store.ai_system_prompt,
     shopFacts,
     chatCheckout,
+    chatCod: codInChat ? (paysInChat ? 'with_upi' : 'only') : null,
   })
 
   async function attempt(complete: NonNullable<LlmProvider['completeWithTools']>): Promise<void> {

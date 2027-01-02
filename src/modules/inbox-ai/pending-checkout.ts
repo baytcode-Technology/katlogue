@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { storefrontShippingAddressSchema } from '../../shared/validations/shipping-address.validation.js'
 import { SESSION_MAX_AGE_MS } from './services/conversation-history.service.js'
 import type { ConversationHistoryLine } from './services/parse-customer-intent.service.js'
@@ -6,7 +7,11 @@ export const CHECKOUT_STATUSES = [
   'need_variant',
   'choosing',
   'need_address',
+  /** Everything is known except how they will pay. */
+  'need_payment',
   'awaiting_proof',
+  /** Cash on delivery: waiting for a tap on Confirm order. */
+  'awaiting_confirm',
   'creating',
 ] as const
 
@@ -31,11 +36,18 @@ export type CheckoutItem = {
 
 export const MAX_CHECKOUT_ITEMS = 10
 
+export const newConfirmId = () => randomBytes(6).toString('hex')
+
 /** The first item sits on the checkout itself; anything else they are buying is in more_items. */
 export type PendingCheckout = CheckoutItem & {
   status: PendingCheckoutStatus
   more_items?: CheckoutItem[]
   address: PendingCheckoutAddress | null
+  /** What the customer chose, when the shop takes both in chat. */
+  pay?: 'upi' | 'cod'
+  /** The summary the customer was asked to confirm. A tap on any other one places nothing. */
+  confirm_id?: string
+  confirm_total?: number
   created_at: string
 }
 
@@ -106,6 +118,10 @@ export function parsePendingCheckout(raw: unknown): PendingCheckout | null {
     ...first,
     ...(moreItems.length > 0 ? { more_items: moreItems } : {}),
     address,
+    ...(row.pay === 'upi' || row.pay === 'cod' ? { pay: row.pay } : {}),
+    ...(typeof row.confirm_id === 'string' && typeof row.confirm_total === 'number'
+      ? { confirm_id: row.confirm_id, confirm_total: row.confirm_total }
+      : {}),
     created_at: row.created_at,
   }
 }
